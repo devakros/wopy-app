@@ -1,0 +1,6 @@
+{
+  "name": "Wopy",
+  "description": "Asistente virtual con IA para gestionar tu tienda de ropa, clientes y ventas.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1046 @@
+import { Type, type FunctionDeclaration } from '@google/genai';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import type {
+  ChatAction,
+  Customer,
+  DebtLineItem,
+  InventoryStockFilter,
+} from '../types/wopy.ts';
+import { findCustomersByQuery } from '../utils/customerLogic.ts';
+import { normalizeSearchText } from '../utils/debtLogic.ts';
+import { filterAndSortInventory } from '../utils/inventoryLogic.ts';
+import {
+  buildPendingDebtsSummaryRows,
+  computeRelativeIsoDate,
+  formatCardSpanishDate,
+  toIsoDateString,
+} from '../utils/reputationLogic.ts';
+import {
+  type ChatContextSnapshot,
+  createClientInSupabase,
+  fetchChatContextSnapshot,
+  formatCustomerQuickSummary,
+  getClientAccountStatusFromSupabase,
+  registerDebtInSupabase,
+  registerDebtPaymentInSupabase,
+  updateClientInSupabase,
+  updateDebtDueDateInSupabase,
+} from './wopySupabase.ts';
+
+export const WOPY_TOOL_DECLARATIONS: FunctionDeclaration[] = [
+  {
+    name: 'create_customer',
+    description:
+      'Registra un cliente nuevo en Supabase (`clients` y `client_activity_log`) con status `nuevo_cliente`. Úsalo cuando pidan registrar o crear un cliente nuevo.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        name: {
+          type: Type.STRING,
+          description: 'Nombre del cliente o clienta.',
+        },
+        whatsapp: {
+          type: Type.STRING,
+          description: 'Teléfono/WhatsApp si se indicó.',
+        },
+        gender: {
+          type: Type.STRING,
+          description: 'Femenino, Masculino u Otro.',
+        },
+        notes: {
+          type: Type.STRING,
+          description: 'Notas opcionales.',
+        },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'update_customer_whatsapp',
+    description: 'Asigna o actualiza el WhatsApp de un cliente en Supabase.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        customerIdOrName: {
+          type: Type.STRING,
+          description:
+            'Nombre o ID del cliente (si se omite, usa el cliente activo reciente).',
+        },
+        whatsapp: {
+          type: Type.STRING,
+          description: 'Número de WhatsApp.',
+        },
+      },
+      required: ['whatsapp'],
+    },
+  },
+  {
+    name: 'update_customer_details',
+    description: 'Actualiza notas o género de un cliente en Supabase.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        customerIdOrName: {
+          type: Type.STRING,
+          description: 'Nombre o ID del cliente.',
+        },
+        notes: { type: Type.STRING, description: 'Notas.' },
+        gender: {
+          type: Type.STRING,
+          description: 'Femenino, Masculino u Otro.',
+        },
+      },
+      required: ['customerIdOrName'],
+    },
+  },
+  {
+    name: 'find_customers',
+    description: 'Busca clientes registrados.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: { type: Type.STRING, description: 'Texto de búsqueda.' },
+      },
+    },
+  },
+  {
+    name: 'check_inventory_stock',
+    description: 'Consulta precios, tallas y stock del inventario.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: { type: Type.STRING, description: 'Producto o categoría.' },
+        stockFilter: {
+          type: Type.STRING,
+          description: 'all, available, low, out_of_stock, preorder.',
+        },
+      },
+    },
+  },
+  {
+    name: 'register_debt',
+    description:
+      'Registra un fiado en `debts` y `debt_items`, descuenta stock y actualiza el cliente a `deudor` o `en_mora`. Omite fecha si no la dieron.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        customerName: { type: Type.STRING, description: 'Nombre del cliente.' },
+        amountUsd: {
+          type: Type.NUMBER,
+          description: 'Total USD (opcional si está en inventario).',
+        },
+        dueDateInput: {
+          type: Type.STRING,
+          description: 'Fecha YYYY-MM-DD si la dieron.',
+        },
+        daysFromNow: {
+          type: Type.NUMBER,
+          description: 'Días desde hoy si dieron plazo relativo.',
+        },
+        items: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              productName: { type: Type.STRING },
+              quantity: { type: Type.NUMBER },
+              unitPriceUsd: { type: Type.NUMBER },
+            },
+            required: ['productName'],
+          },
+        },
+      },
+      required: ['customerName'],
+    },
+  },
+  {
+    name: 'update_debt_due_date',
+    description: 'Asigna o actualiza la fecha de cobro de una deuda activa.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        customerIdOrName: {
+          type: Type.STRING,
+          description: 'Nombre o ID del cliente.',
+        },
+        dueDateInput: { type: Type.STRING, description: 'Fecha YYYY-MM-DD.' },
+        daysFromNow: { type: Type.NUMBER, description: 'Días desde hoy.' },
+      },
+    },
+  },
+  {
+    name: 'register_debt_payment',
+    description:
+      'Registra abono parcial o pago total (100%) de deuda. Si cubre 100%, cierra la deuda y calcula puntaje/confiabilidad.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        customerIdOrName: {
+          type: Type.STRING,
+          description: 'Nombre o ID del cliente.',
+        },
+        amountUsd: { type: Type.NUMBER, description: 'Monto abonado en USD.' },
+        productName: { type: Type.STRING, description: 'Producto opcional.' },
+      },
+      required: ['amountUsd'],
+    },
+  },
+  {
+    name: 'get_client_account_status',
+    description: 'Consulta el estado de cuenta individual de un cliente.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        customerIdOrName: {
+          type: Type.STRING,
+          description: 'Nombre o ID del cliente.',
+        },
+      },
+      required: ['customerIdOrName'],
+    },
+  },
+  {
+    name: 'list_pending_debts',
+    description: 'Lista todas las deudas pendientes con saldo mayor a $0.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+];
+
+export function resolveCustomerInSnapshot(
+  customers: Customer[],
+  hint?: string,
+  activeCustomerId?: string | null
+): Customer | undefined {
+  const cleanHint = (hint || '').trim();
+  if (cleanHint) {
+    const normHint = normalizeSearchText(cleanHint);
+    return (
+      customers.find((c) => c.id === cleanHint) ||
+      customers.find((c) => normalizeSearchText(c.name) === normHint) ||
+      customers.find((c) => normalizeSearchText(c.name).includes(normHint)) ||
+      customers.find((c) => normHint.includes(normalizeSearchText(c.name)))
+    );
+  }
+  if (activeCustomerId) {
+    return customers.find((c) => c.id === activeCustomerId);
+  }
+  return customers[0];
+}
+
+export function buildWopySystemInstruction(params: {
+  userName: string;
+  storeName?: string;
+  context: ChatContextSnapshot;
+  activeCustomerId?: string | null;
+  now?: Date;
+}): string {
+  const {
+    userName,
+    storeName,
+    context,
+    activeCustomerId,
+    now = new Date(),
+  } = params;
+
+  const todayIso = toIsoDateString(now);
+  const todayFormatted = formatCardSpanishDate(now);
+  const activeCustomer = activeCustomerId
+    ? context.customers.find((c) => c.id === activeCustomerId)
+    : undefined;
+
+  const customerSummary =
+    context.customers.length > 0
+      ? formatCustomerQuickSummary(context.customers)
+      : 'Ninguno aún.';
+
+  const inventorySummary =
+    context.products.length > 0
+      ? context.products
+          .slice(0, 25)
+          .map(
+            (p) =>
+              `- ${p.name} | $${p.price} | Talla:${p.sizes} | Stock:${p.isPreorder ? 'Pre' : p.stock}`
+          )
+          .join('\n')
+      : 'Vacío.';
+
+  const activeDebtsSummary =
+    context.debts.length > 0
+      ? context.debts
+          .slice(0, 20)
+          .map(
+            (d) =>
+              `- ${d.customerName}: $${d.amountUsd} (${d.status === 'overdue' ? 'Mora' : 'Pend.'}, cobro ${d.dueDateLabel})`
+          )
+          .join('\n')
+      : 'Ninguna.';
+
+  return `Eres Wopy, asistente comercial de ${storeName || 'la tienda'} para ${userName} (conectado a Supabase). Fecha hoy: ${todayIso} (${todayFormatted}).
+
+Reglas:
+- Español natural, cercano y directo (sin markdown pesado ni listas largas). No dibujes tarjetas en texto; la app las renderiza debajo.
+- Saludo: "Hola ${userName}, ¿en qué te puedo ayudar hoy?"
+- Cliente nuevo -> create_customer. Si faltó teléfono, confirma breve y pregunta "¿Tienes su número de WhatsApp?". Al recibir número -> update_customer_whatsapp y confirma.
+- Fiado -> register_debt (omite fecha si no la dieron). Si devuelve needsDueDate:true, pregunta SOLO "¿Cuándo debería pagarte [Nombre] esa deuda?". Al recibir fecha/plazo -> update_debt_due_date (usa daysFromNow o dueDateInput).
+- Abono -> register_debt_payment. Si isSettled:false, confirma breve arriba (la app añade "¿Quieres que actualicemos la fecha de pago?" debajo). Si isSettled:true, celebra breve que saldó y se archivó (la app muestra tarjeta y puntaje debajo).
+- Consultas -> get_client_account_status ("¿Cuánto me debe X?"), list_pending_debts ("¿Quién me debe?"), check_inventory_stock.
+
+Contexto (${todayIso}):
+- Cliente activo: ${activeCustomer ? `${activeCustomer.name} (${activeCustomer.id})` : 'Ninguno'}
+- Clientes (${context.customers.length}):
+${customerSummary}
+- Deudas activas (${context.debts.length}):
+${activeDebtsSummary}
+- Inventario (${context.products.length}):
+${inventorySummary}`;
+}
+
+export interface ExecuteWopyToolContext {
+  supabase: SupabaseClient;
+  snapshot: ChatContextSnapshot;
+  activeCustomerId: string | null;
+  now?: Date;
+}
+
+export interface ExecuteWopyToolResult {
+  toolResult: Record<string, unknown>;
+  snapshot: ChatContextSnapshot;
+  activeCustomerId: string | null;
+  mutated: boolean;
+  actionsToAppend: ChatAction[];
+}
+
+export async function executeWopyToolCall(
+  callName: string,
+  args: Record<string, unknown>,
+  ctx: ExecuteWopyToolContext
+): Promise<ExecuteWopyToolResult> {
+  let { snapshot, activeCustomerId } = ctx;
+  const now = ctx.now ?? new Date();
+  let mutated = false;
+  const actionsToAppend: ChatAction[] = [];
+
+  if (callName === 'create_customer') {
+    const rawGender =
+      typeof args.gender === 'string' ? args.gender.trim() : undefined;
+    const normalizedGender =
+      rawGender === 'Masculino' || rawGender === 'Otro'
+        ? rawGender
+        : 'Femenino';
+
+    const resCreate = await createClientInSupabase(ctx.supabase, {
+      name: String(args.name || ''),
+      whatsapp: typeof args.whatsapp === 'string' ? args.whatsapp : undefined,
+      gender: normalizedGender,
+      notes: typeof args.notes === 'string' ? args.notes : undefined,
+    });
+
+    mutated = true;
+    const nowIso = now.toISOString();
+    const createdCustomer: Customer = {
+      id: resCreate.clientRow.id,
+      name: resCreate.clientRow.name,
+      whatsapp: resCreate.clientRow.phone || '',
+      badgeLabel: resCreate.alreadyExisted ? 'Al día' : 'Cliente nuevo',
+      gender: normalizedGender,
+      status: resCreate.alreadyExisted
+        ? snapshot.customers.find((c) => c.id === resCreate.clientRow.id)
+            ?.status ?? 'Nuevo cliente'
+        : 'Nuevo cliente',
+      trustLevel: resCreate.alreadyExisted
+        ? snapshot.customers.find((c) => c.id === resCreate.clientRow.id)
+            ?.trustLevel ?? 'Sin historial'
+        : 'Sin historial',
+      notes: resCreate.clientRow.notes || '',
+      createdAt: resCreate.clientRow.created_at || nowIso,
+      updatedAt: nowIso,
+    };
+
+    const existingIdx = snapshot.customers.findIndex(
+      (c) => c.id === createdCustomer.id
+    );
+    snapshot = {
+      ...snapshot,
+      customers:
+        existingIdx >= 0
+          ? snapshot.customers.map((c, idx) =>
+              idx === existingIdx ? { ...c, ...createdCustomer } : c
+            )
+          : [createdCustomer, ...snapshot.customers],
+    };
+    activeCustomerId = resCreate.clientRow.id;
+
+    actionsToAppend.push({
+      type: resCreate.alreadyExisted ? 'customer_updated' : 'customer_created',
+      customer: createdCustomer,
+    });
+
+    return {
+      toolResult: {
+        ok: true,
+        alreadyExisted: resCreate.alreadyExisted,
+        hasWhatsapp: Boolean(createdCustomer.whatsapp),
+        customer: createdCustomer,
+      },
+      snapshot,
+      activeCustomerId,
+      mutated,
+      actionsToAppend,
+    };
+  }
+
+  if (callName === 'update_customer_whatsapp') {
+    const targetHint =
+      typeof args.customerIdOrName === 'string'
+        ? args.customerIdOrName.trim()
+        : '';
+    const matched = resolveCustomerInSnapshot(
+      snapshot.customers,
+      targetHint,
+      activeCustomerId
+    );
+
+    if (!matched) {
+      return {
+        toolResult: {
+          ok: false,
+          error: 'No se encontró un cliente para asignarle ese WhatsApp.',
+        },
+        snapshot,
+        activeCustomerId,
+        mutated,
+        actionsToAppend,
+      };
+    }
+
+    const updatedRow = await updateClientInSupabase(ctx.supabase, matched.id, {
+      whatsapp: String(args.whatsapp || ''),
+    });
+    mutated = true;
+    const syncedCustomer: Customer = {
+      ...matched,
+      whatsapp: updatedRow.phone || String(args.whatsapp || ''),
+      updatedAt: now.toISOString(),
+    };
+    snapshot = {
+      ...snapshot,
+      customers: snapshot.customers.map((c) =>
+        c.id === matched.id ? syncedCustomer : c
+      ),
+    };
+    activeCustomerId = matched.id;
+
+    return {
+      toolResult: {
+        ok: true,
+        customer: syncedCustomer,
+      },
+      snapshot,
+      activeCustomerId,
+      mutated,
+      actionsToAppend,
+    };
+  }
+
+  if (callName === 'update_customer_details') {
+    const targetHint = String(args.customerIdOrName || '');
+    const matched =
+      findCustomersByQuery(snapshot.customers, targetHint)[0] ||
+      resolveCustomerInSnapshot(snapshot.customers, targetHint, activeCustomerId);
+
+    if (!matched) {
+      return {
+        toolResult: { ok: false, error: 'Cliente no encontrado.' },
+        snapshot,
+        activeCustomerId,
+        mutated,
+        actionsToAppend,
+      };
+    }
+
+    const rawGender =
+      typeof args.gender === 'string' ? args.gender.trim() : undefined;
+    const normalizedGender =
+      rawGender === 'Femenino' ||
+      rawGender === 'Masculino' ||
+      rawGender === 'Otro'
+        ? rawGender
+        : undefined;
+
+    await updateClientInSupabase(ctx.supabase, matched.id, {
+      notes: typeof args.notes === 'string' ? args.notes : undefined,
+      gender: normalizedGender,
+    });
+    mutated = true;
+    const syncedCustomer: Customer = {
+      ...matched,
+      notes: typeof args.notes === 'string' ? args.notes : matched.notes,
+      gender: normalizedGender ?? matched.gender,
+      updatedAt: now.toISOString(),
+    };
+    snapshot = {
+      ...snapshot,
+      customers: snapshot.customers.map((c) =>
+        c.id === matched.id ? syncedCustomer : c
+      ),
+    };
+    activeCustomerId = matched.id;
+
+    return {
+      toolResult: {
+        ok: true,
+        customer: syncedCustomer,
+      },
+      snapshot,
+      activeCustomerId,
+      mutated,
+      actionsToAppend,
+    };
+  }
+
+  if (callName === 'find_customers') {
+    const query = typeof args.query === 'string' ? args.query : '';
+    const matches = findCustomersByQuery(snapshot.customers, query);
+    return {
+      toolResult: {
+        ok: true,
+        count: matches.length,
+        customers: matches.slice(0, 20),
+      },
+      snapshot,
+      activeCustomerId,
+      mutated,
+      actionsToAppend,
+    };
+  }
+
+  if (callName === 'check_inventory_stock') {
+    const query = typeof args.query === 'string' ? args.query : '';
+    const allowedFilters = new Set<InventoryStockFilter>([
+      'all',
+      'available',
+      'low',
+      'out_of_stock',
+      'preorder',
+    ]);
+    const rawFilter =
+      typeof args.stockFilter === 'string' &&
+      allowedFilters.has(args.stockFilter as InventoryStockFilter)
+        ? (args.stockFilter as InventoryStockFilter)
+        : 'all';
+
+    const matches = filterAndSortInventory(snapshot.products, {
+      query,
+      stockFilter: rawFilter,
+      category: 'Todas',
+      sortBy: 'recent',
+    });
+
+    return {
+      toolResult: {
+        ok: true,
+        count: matches.length,
+        products: matches.slice(0, 25).map((p) => ({
+          id: p.id,
+          name: p.name,
+          category: p.category,
+          priceUsd: p.price,
+          sizes: p.sizes,
+          stock: p.stock,
+          isPreorder: Boolean(p.isPreorder),
+        })),
+      },
+      snapshot,
+      activeCustomerId,
+      mutated,
+      actionsToAppend,
+    };
+  }
+
+  if (callName === 'register_debt') {
+    const customerName = String(args.customerName || '').trim();
+    const rawItems = Array.isArray(args.items) ? args.items : [];
+    const mappedItems: DebtLineItem[] = [];
+    let computedTotal = 0;
+
+    for (const rawItem of rawItems) {
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      const rec = rawItem as Record<string, unknown>;
+      const prodName = String(rec.productName || '').trim();
+      if (!prodName) continue;
+      const qty = Math.max(1, Math.round(Number(rec.quantity) || 1));
+
+      const normItem = normalizeSearchText(prodName);
+      const matchedProd =
+        snapshot.products.find((p) => normalizeSearchText(p.name) === normItem) ??
+        snapshot.products.find((p) =>
+          normalizeSearchText(p.name).includes(normItem)
+        ) ??
+        snapshot.products.find((p) =>
+          normItem.includes(normalizeSearchText(p.name))
+        );
+
+      const unitPrice =
+        typeof rec.unitPriceUsd === 'number' &&
+        Number.isFinite(rec.unitPriceUsd) &&
+        rec.unitPriceUsd > 0
+          ? rec.unitPriceUsd
+          : matchedProd?.price ?? 0;
+
+      if (unitPrice > 0) {
+        computedTotal += unitPrice * qty;
+      }
+
+      mappedItems.push({
+        productId: matchedProd?.id,
+        name: matchedProd?.name ?? prodName,
+        quantity: qty,
+        priceUsd: unitPrice > 0 ? unitPrice : undefined,
+      });
+    }
+
+    const providedAmount =
+      typeof args.amountUsd === 'number' && Number.isFinite(args.amountUsd)
+        ? args.amountUsd
+        : 0;
+    const finalAmountUsd =
+      providedAmount > 0 ? providedAmount : Math.round(computedTotal * 100) / 100;
+
+    if (finalAmountUsd <= 0) {
+      return {
+        toolResult: {
+          ok: false,
+          error:
+            'No pude determinar el monto en USD. Pregunta el precio o monto del producto fiado.',
+        },
+        snapshot,
+        activeCustomerId,
+        mutated,
+        actionsToAppend,
+      };
+    }
+
+    let resolvedDueDateIso: string | undefined;
+    if (
+      typeof args.dueDateInput === 'string' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(args.dueDateInput.trim())
+    ) {
+      resolvedDueDateIso = args.dueDateInput.trim();
+    } else if (
+      typeof args.daysFromNow === 'number' &&
+      Number.isFinite(args.daysFromNow) &&
+      args.daysFromNow >= 0
+    ) {
+      resolvedDueDateIso = computeRelativeIsoDate(args.daysFromNow, now);
+    }
+
+    const existingCustomer = resolveCustomerInSnapshot(
+      snapshot.customers,
+      customerName,
+      activeCustomerId
+    );
+    const exactOrExisting =
+      existingCustomer &&
+      normalizeSearchText(existingCustomer.name) ===
+        normalizeSearchText(customerName)
+        ? existingCustomer
+        : snapshot.customers.find(
+            (c) =>
+              normalizeSearchText(c.name) === normalizeSearchText(customerName)
+          );
+
+    const regResult = await registerDebtInSupabase(ctx.supabase, {
+      clientId: exactOrExisting?.id,
+      customerName,
+      amountUsd: finalAmountUsd,
+      dueDateInput: resolvedDueDateIso,
+      items: mappedItems,
+    });
+
+    mutated = true;
+    snapshot = await fetchChatContextSnapshot(ctx.supabase);
+    const syncedCustomer = snapshot.customers.find(
+      (c) => c.id === regResult.clientId
+    );
+    activeCustomerId = regResult.clientId;
+
+    const needsDueDate = !regResult.dueDateIso;
+
+    if (!needsDueDate) {
+      actionsToAppend.push({
+        type: 'debt_created',
+        customer: syncedCustomer,
+        debtCard: {
+          debtId: regResult.debtId,
+          clientId: regResult.clientId,
+          customerName: syncedCustomer?.name || customerName,
+          statusLabel: regResult.clientStatus,
+          currentDebtUsd: finalAmountUsd,
+          dueDateLabel: formatCardSpanishDate(regResult.dueDateIso),
+          productLabel: regResult.productSummary,
+        },
+      });
+    }
+
+    return {
+      toolResult: {
+        ok: true,
+        needsDueDate,
+        debtId: regResult.debtId,
+        clientId: regResult.clientId,
+        customerName: syncedCustomer?.name || customerName,
+        amountUsd: finalAmountUsd,
+        dueDateIso: regResult.dueDateIso,
+        deductedItems: regResult.deductedItems,
+      },
+      snapshot,
+      activeCustomerId,
+      mutated,
+      actionsToAppend,
+    };
+  }
+
+  if (callName === 'update_debt_due_date') {
+    const targetHint =
+      typeof args.customerIdOrName === 'string'
+        ? args.customerIdOrName.trim()
+        : '';
+    const matched = resolveCustomerInSnapshot(
+      snapshot.customers,
+      targetHint,
+      activeCustomerId
+    );
+
+    if (!matched) {
+      return {
+        toolResult: {
+          ok: false,
+          error: 'No encontré al cliente para asignarle fecha de cobro.',
+        },
+        snapshot,
+        activeCustomerId,
+        mutated,
+        actionsToAppend,
+      };
+    }
+
+    let resolvedIso = '';
+    if (
+      typeof args.dueDateInput === 'string' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(args.dueDateInput.trim())
+    ) {
+      resolvedIso = args.dueDateInput.trim();
+    } else if (
+      typeof args.daysFromNow === 'number' &&
+      Number.isFinite(args.daysFromNow)
+    ) {
+      resolvedIso = computeRelativeIsoDate(args.daysFromNow, now);
+    }
+
+    if (!resolvedIso) {
+      return {
+        toolResult: {
+          ok: false,
+          error: 'Necesito una fecha exacta o número de días válido.',
+        },
+        snapshot,
+        activeCustomerId,
+        mutated,
+        actionsToAppend,
+      };
+    }
+
+    const updatedDue = await updateDebtDueDateInSupabase(ctx.supabase, {
+      clientId: matched.id,
+      dueDateIso: resolvedIso,
+    });
+
+    mutated = true;
+    const syncedCustomer: Customer = {
+      ...matched,
+      status: updatedDue.statusLabel,
+      badgeLabel: updatedDue.statusLabel,
+      updatedAt: now.toISOString(),
+    };
+    snapshot = {
+      ...snapshot,
+      customers: snapshot.customers.map((c) =>
+        c.id === matched.id ? syncedCustomer : c
+      ),
+      debts: snapshot.debts.map((d) =>
+        d.id === updatedDue.debtId
+          ? {
+              ...d,
+              dueDateRaw: updatedDue.dueDateIso,
+              dueDateLabel: updatedDue.dueDateLabel,
+              status: updatedDue.statusLabel === 'En mora' ? 'overdue' : 'pending',
+            }
+          : d
+      ),
+    };
+    activeCustomerId = matched.id;
+
+    if (updatedDue.wasMissingDueDate) {
+      actionsToAppend.push({
+        type: 'debt_created',
+        customer: syncedCustomer,
+        debtCard: {
+          debtId: updatedDue.debtId,
+          clientId: updatedDue.clientId,
+          customerName: updatedDue.customerName,
+          statusLabel: updatedDue.statusLabel,
+          currentDebtUsd: updatedDue.amountUsd,
+          dueDateLabel: updatedDue.dueDateLabel,
+          productLabel: updatedDue.productLabel,
+        },
+      });
+    } else {
+      const account = await getClientAccountStatusFromSupabase(
+        ctx.supabase,
+        matched.id
+      );
+      actionsToAppend.push({
+        type: 'debt_updated',
+        customer: syncedCustomer,
+        debtCard: {
+          debtId: updatedDue.debtId,
+          clientId: updatedDue.clientId,
+          customerName: updatedDue.customerName,
+          statusLabel: updatedDue.statusLabel,
+          paidAmountUsd:
+            account.paidAmountUsd > 0 ? account.paidAmountUsd : undefined,
+          currentDebtUsd: updatedDue.amountUsd,
+          paymentDateLabel:
+            account.paidAmountUsd > 0 ? account.paymentDateLabel : undefined,
+          dueDateLabel: updatedDue.dueDateLabel,
+          productLabel: updatedDue.productLabel,
+        },
+      });
+    }
+
+    return {
+      toolResult: {
+        ok: true,
+        ...updatedDue,
+      },
+      snapshot,
+      activeCustomerId,
+      mutated,
+      actionsToAppend,
+    };
+  }
+
+  if (callName === 'register_debt_payment') {
+    const targetHint =
+      typeof args.customerIdOrName === 'string'
+        ? args.customerIdOrName.trim()
+        : '';
+    const matched = resolveCustomerInSnapshot(
+      snapshot.customers,
+      targetHint,
+      activeCustomerId
+    );
+
+    if (!matched) {
+      return {
+        toolResult: {
+          ok: false,
+          error: 'No encontré a ese cliente en tu lista.',
+        },
+        snapshot,
+        activeCustomerId,
+        mutated,
+        actionsToAppend,
+      };
+    }
+
+    const amountUsd = Number(args.amountUsd);
+    const paymentRes = await registerDebtPaymentInSupabase(ctx.supabase, {
+      clientId: matched.id,
+      amountUsd,
+      productNameHint:
+        typeof args.productName === 'string' ? args.productName : undefined,
+      paymentDate: now,
+    });
+
+    mutated = true;
+    const syncedCustomer: Customer = {
+      ...matched,
+      status: paymentRes.statusLabel,
+      badgeLabel: paymentRes.statusLabel,
+      trustLevel: paymentRes.reliability?.trustLevel ?? matched.trustLevel,
+      updatedAt: now.toISOString(),
+    };
+    snapshot = {
+      ...snapshot,
+      customers: snapshot.customers.map((c) =>
+        c.id === matched.id ? syncedCustomer : c
+      ),
+      debts: paymentRes.isSettled
+        ? snapshot.debts.filter((d) => d.id !== paymentRes.debtId)
+        : snapshot.debts.map((d) =>
+            d.id === paymentRes.debtId
+              ? {
+                  ...d,
+                  amountUsd: paymentRes.remainingUsd,
+                  status: paymentRes.statusLabel === 'En mora' ? 'overdue' : 'pending',
+                }
+              : d
+          ),
+    };
+    activeCustomerId = matched.id;
+
+    if (paymentRes.isSettled && paymentRes.reliability) {
+      actionsToAppend.push({
+        type: 'debt_updated',
+        customer: syncedCustomer,
+        debtCard: {
+          debtId: paymentRes.debtId,
+          clientId: paymentRes.clientId,
+          customerName: paymentRes.customerName,
+          statusLabel: paymentRes.statusLabel,
+          paidAmountUsd: paymentRes.amountPaid,
+          currentDebtUsd: 0,
+          paymentDateLabel: paymentRes.paymentDateLabel,
+          dueDateLabel: paymentRes.dueDateLabel,
+          productLabel: paymentRes.productLabel,
+        },
+      });
+
+      actionsToAppend.push({
+        type: 'client_history',
+        customer: syncedCustomer,
+        caption: `He sumado un ${paymentRes.reliability.scoreLabel} al historial de ${paymentRes.customerName}.`,
+        historyCard: {
+          clientId: paymentRes.clientId,
+          customerName: paymentRes.customerName,
+          statusLabel: paymentRes.statusLabel,
+          scoreLabel: paymentRes.reliability.scoreLabel,
+          trustLevel: paymentRes.reliability.trustLevel,
+        },
+      });
+    } else {
+      actionsToAppend.push({
+        type: 'debt_updated',
+        customer: syncedCustomer,
+        afterText: '¿Quieres que actualicemos la fecha de pago?',
+        debtCard: {
+          debtId: paymentRes.debtId,
+          clientId: paymentRes.clientId,
+          customerName: paymentRes.customerName,
+          statusLabel: paymentRes.statusLabel,
+          paidAmountUsd: paymentRes.amountPaid,
+          currentDebtUsd: paymentRes.remainingUsd,
+          paymentDateLabel: paymentRes.paymentDateLabel,
+          dueDateLabel: paymentRes.dueDateLabel,
+          productLabel: paymentRes.productLabel,
+        },
+      });
+    }
+
+    return {
+      toolResult: {
+        ok: true,
+        ...paymentRes,
+      },
+      snapshot,
+      activeCustomerId,
+      mutated,
+      actionsToAppend,
+    };
+  }
+
+  if (callName === 'get_client_account_status') {
+    const targetHint =
+      typeof args.customerIdOrName === 'string'
+        ? args.customerIdOrName.trim()
+        : '';
+    const matched = resolveCustomerInSnapshot(
+      snapshot.customers,
+      targetHint,
+      activeCustomerId
+    );
+
+    if (!matched) {
+      return {
+        toolResult: {
+          ok: false,
+          error: 'No encontré a ese cliente registrado.',
+        },
+        snapshot,
+        activeCustomerId,
+        mutated,
+        actionsToAppend,
+      };
+    }
+
+    const account = await getClientAccountStatusFromSupabase(
+      ctx.supabase,
+      matched.id
+    );
+    activeCustomerId = matched.id;
+
+    actionsToAppend.push({
+      type: 'account_status',
+      customer: matched,
+      debtCard: {
+        debtId: account.debtId,
+        clientId: account.clientId,
+        customerName: account.customerName,
+        statusLabel: account.statusLabel,
+        paidAmountUsd: account.paidAmountUsd,
+        currentDebtUsd: account.currentDebtUsd,
+        paymentDateLabel: account.paymentDateLabel,
+        dueDateLabel: account.dueDateLabel,
+        productLabel: account.productLabel,
+      },
+    });
+
+    return {
+      toolResult: {
+        ok: true,
+        ...account,
+      },
+      snapshot,
+      activeCustomerId,
+      mutated,
+      actionsToAppend,
+    };
+  }
+
+  if (callName === 'list_pending_debts') {
+    const entries = buildPendingDebtsSummaryRows(
+      snapshot.debts.map((d) => ({
+        ...d,
+        createdAt: '',
+      }))
+    );
+    actionsToAppend.push({
+      type: 'pending_debts_summary',
+      pendingDebts: entries,
+    });
+
+    return {
+      toolResult: {
+        ok: true,
+        count: entries.length,
+        pendingDebts: entries,
+      },
+      snapshot,
+      activeCustomerId,
+      mutated,
+      actionsToAppend,
+    };
+  }
+
+  return {
+    toolResult: { ok: false, error: `Herramienta desconocida: ${callName}` },
+    snapshot,
+    activeCustomerId,
+    mutated,
+    actionsToAppend,
+  };
+}
