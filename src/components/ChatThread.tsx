@@ -6,9 +6,16 @@ import {
   INITIAL_CHAT_STATUS,
 } from '../utils/chatStatusLogic';
 import {
+  ChatBulkPricePreviewCard,
   ChatClientHistoryCard,
+  ChatCollectionReminderCard,
+  ChatCriticalStockAlertCard,
+  ChatDailyFinancialReportCard,
   ChatDebtActionCard,
+  ChatDebtorsRankingCard,
+  ChatInventoryStockCard,
   ChatPendingDebtsCard,
+  ChatSaleCompletedCard,
 } from './ChatActionCards';
 import { CustomerCard } from './CustomerCard';
 
@@ -21,6 +28,10 @@ interface ChatThreadProps {
   onSelectCustomer: (customer: Customer) => void;
   onOpenCustomerById?: (clientId?: string) => void;
   onOpenLibreta?: () => void;
+  onOpenInventory?: () => void;
+  onApplyBulkPrice?: (
+    updates: Array<{ productId: string; newPriceUsd: number }>
+  ) => Promise<void>;
 }
 
 export const ChatThread: React.FC<ChatThreadProps> = ({
@@ -32,6 +43,8 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   onSelectCustomer,
   onOpenCustomerById,
   onOpenLibreta,
+  onOpenInventory,
+  onApplyBulkPrice,
 }) => {
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -187,7 +200,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
 
                 if (action.type === 'client_history' && action.historyCard) {
                   return (
-                    <div key={key} className="w-full max-w-[340px]">
+                    <div key={key} className="w-full max-w-[350px]">
                       {action.caption && (
                         <p className="mt-4 text-[15.5px] leading-[1.55] text-[#18181B] dark:text-[#F4F4F5]">
                           {action.caption}
@@ -204,6 +217,105 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                           {action.afterText}
                         </p>
                       )}
+                    </div>
+                  );
+                }
+
+                if (
+                  action.type === 'collection_reminder' &&
+                  action.collectionReminder
+                ) {
+                  return (
+                    <div key={key} className="w-full max-w-[350px]">
+                      <ChatCollectionReminderCard
+                        payload={action.collectionReminder}
+                      />
+                    </div>
+                  );
+                }
+
+                if (
+                  action.type === 'debtors_ranking' &&
+                  action.debtorsRanking
+                ) {
+                  return (
+                    <div key={key} className="w-full max-w-[350px]">
+                      <ChatDebtorsRankingCard
+                        payload={action.debtorsRanking}
+                        onOpenLibreta={() => onOpenLibreta?.()}
+                      />
+                    </div>
+                  );
+                }
+
+                if (
+                  action.type === 'inventory_stock_detail' &&
+                  action.inventoryDetail
+                ) {
+                  return (
+                    <div key={key} className="w-full max-w-[350px]">
+                      <ChatInventoryStockCard
+                        payload={action.inventoryDetail}
+                        onOpenInventory={() => onOpenInventory?.()}
+                      />
+                    </div>
+                  );
+                }
+
+                if (
+                  action.type === 'bulk_price_preview' &&
+                  action.bulkPricePreview
+                ) {
+                  return (
+                    <div key={key} className="w-full max-w-[350px]">
+                      <ChatBulkPricePreviewCard
+                        payload={action.bulkPricePreview}
+                        onApply={async (updates) => {
+                          if (onApplyBulkPrice) {
+                            await onApplyBulkPrice(updates);
+                          }
+                        }}
+                      />
+                    </div>
+                  );
+                }
+
+                if (action.type === 'sale_completed' && action.saleCompleted) {
+                  return (
+                    <div key={key} className="w-full max-w-[350px]">
+                      <ChatSaleCompletedCard
+                        payload={action.saleCompleted}
+                        onOpenCustomer={() =>
+                          onOpenCustomerById?.(action.saleCompleted?.clientId)
+                        }
+                      />
+                    </div>
+                  );
+                }
+
+                if (
+                  action.type === 'daily_financial_report' &&
+                  action.dailyFinancialReport
+                ) {
+                  return (
+                    <div key={key} className="w-full max-w-[350px]">
+                      <ChatDailyFinancialReportCard
+                        payload={action.dailyFinancialReport}
+                        onOpenLibreta={() => onOpenLibreta?.()}
+                      />
+                    </div>
+                  );
+                }
+
+                if (
+                  action.type === 'critical_stock_alert' &&
+                  action.criticalStockAlert
+                ) {
+                  return (
+                    <div key={key} className="w-full max-w-[350px]">
+                      <ChatCriticalStockAlertCard
+                        payload={action.criticalStockAlert}
+                      />
                     </div>
                   );
                 }

@@ -179,27 +179,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 Configuración principal
               </h2>
 
-              <ul className="space-y-2">
+              <ul className="space-y-0.5">
                 <li>
                   <button
                     type="button"
                     onClick={() => onNavigateSubView('settings:account')}
                     data-testid="settings-option-account"
-                    className="flex min-h-[48px] w-full items-center rounded-xl border border-[#1C1C1C] bg-white shadow-2xs transition-colors hover:bg-[#FAFAFB] active:bg-[#F3F2F6] focus-visible:outline-2 focus-visible:outline-[#7C5CFC] dark:border-white/15 dark:bg-[#19191F] dark:hover:bg-white/8 dark:active:bg-white/12"
+                    className="flex w-full items-center justify-between gap-3.5 rounded-xl border-none bg-transparent px-4 py-3 text-left text-[15.5px] font-medium text-[#18181B] transition-colors hover:bg-[#EBE9EF]/75 active:bg-[#EBE9EF] focus-visible:outline-2 focus-visible:outline-[#7C5CFC] dark:text-[#F4F4F5] dark:hover:bg-white/8 dark:active:bg-white/12"
                   >
-                    <span className="flex min-h-[48px] flex-1 items-center gap-3.5 py-2 pl-3.5 pr-2 text-left text-[15.5px] font-medium text-[#18181B] dark:text-[#F4F4F5]">
+                    <span className="flex min-w-0 flex-1 items-center gap-3.5">
                       <User
                         className="h-[20px] w-[20px] shrink-0 text-[#18181B] dark:text-[#F4F4F5]"
                         strokeWidth={1.8}
                       />
                       <span className="truncate">Administrar cuenta</span>
                     </span>
-                    <span className="mr-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[#71717A] dark:text-[#A1A1AA]">
-                      <ChevronRight
-                        className="h-[18px] w-[18px]"
-                        strokeWidth={1.85}
-                      />
-                    </span>
+                    <ChevronRight
+                      className="h-[18px] w-[18px] shrink-0 text-[#71717A] dark:text-[#A1A1AA]"
+                      strokeWidth={1.85}
+                    />
                   </button>
                 </li>
 
@@ -208,21 +206,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     type="button"
                     onClick={() => onNavigateSubView('settings:notifications')}
                     data-testid="settings-option-notifications"
-                    className="flex min-h-[48px] w-full items-center rounded-xl border border-[#1C1C1C] bg-white shadow-2xs transition-colors hover:bg-[#FAFAFB] active:bg-[#F3F2F6] focus-visible:outline-2 focus-visible:outline-[#7C5CFC] dark:border-white/15 dark:bg-[#19191F] dark:hover:bg-white/8 dark:active:bg-white/12"
+                    className="flex w-full items-center justify-between gap-3.5 rounded-xl border-none bg-transparent px-4 py-3 text-left text-[15.5px] font-medium text-[#18181B] transition-colors hover:bg-[#EBE9EF]/75 active:bg-[#EBE9EF] focus-visible:outline-2 focus-visible:outline-[#7C5CFC] dark:text-[#F4F4F5] dark:hover:bg-white/8 dark:active:bg-white/12"
                   >
-                    <span className="flex min-h-[48px] flex-1 items-center gap-3.5 py-2 pl-3.5 pr-2 text-left text-[15.5px] font-medium text-[#18181B] dark:text-[#F4F4F5]">
+                    <span className="flex min-w-0 flex-1 items-center gap-3.5">
                       <Bell
                         className="h-[20px] w-[20px] shrink-0 text-[#18181B] dark:text-[#F4F4F5]"
                         strokeWidth={1.8}
                       />
                       <span className="truncate">Notificaciones</span>
                     </span>
-                    <span className="mr-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[#71717A] dark:text-[#A1A1AA]">
-                      <ChevronRight
-                        className="h-[18px] w-[18px]"
-                        strokeWidth={1.85}
-                      />
-                    </span>
+                    <ChevronRight
+                      className="h-[18px] w-[18px] shrink-0 text-[#71717A] dark:text-[#A1A1AA]"
+                      strokeWidth={1.85}
+                    />
                   </button>
                 </li>
 
@@ -231,18 +227,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     type="button"
                     onClick={() => onNavigateSubView('settings:theme')}
                     data-testid="settings-option-theme"
-                    className="flex min-h-[48px] w-full items-center rounded-xl border border-[#1C1C1C] bg-white shadow-2xs transition-colors hover:bg-[#FAFAFB] active:bg-[#F3F2F6] focus-visible:outline-2 focus-visible:outline-[#7C5CFC] dark:border-white/15 dark:bg-[#19191F] dark:hover:bg-white/8 dark:active:bg-white/12"
+                    className="flex w-full items-center justify-between gap-3.5 rounded-xl border-none bg-transparent px-4 py-3 text-left text-[15.5px] font-medium text-[#18181B] transition-colors hover:bg-[#EBE9EF]/75 active:bg-[#EBE9EF] focus-visible:outline-2 focus-visible:outline-[#7C5CFC] dark:text-[#F4F4F5] dark:hover:bg-white/8 dark:active:bg-white/12"
                   >
-                    <span className="flex min-h-[48px] flex-1 items-center gap-3.5 py-2 pl-3.5 pr-2 text-left text-[15.5px] font-medium text-[#18181B] dark:text-[#F4F4F5]">
+                    <span className="flex min-w-0 flex-1 items-center gap-3.5">
                       <ThemeContrastIcon className="h-[20px] w-[20px] shrink-0 text-[#18181B] dark:text-[#F4F4F5]" />
                       <span className="truncate">Tema</span>
                     </span>
-                    <span className="mr-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[#71717A] dark:text-[#A1A1AA]">
-                      <ChevronRight
-                        className="h-[18px] w-[18px]"
-                        strokeWidth={1.85}
-                      />
-                    </span>
+                    <ChevronRight
+                      className="h-[18px] w-[18px] shrink-0 text-[#71717A] dark:text-[#A1A1AA]"
+                      strokeWidth={1.85}
+                    />
                   </button>
                 </li>
               </ul>

@@ -11,12 +11,20 @@ import {
   buildWopySystemInstruction,
   executeWopyToolCall,
 } from './src/services/wopyChatTools.ts';
-import { fetchChatContextSnapshot } from './src/services/wopySupabase.ts';
+import {
+  applyBulkInventoryPriceUpdateInSupabase,
+  fetchChatContextSnapshot,
+} from './src/services/wopySupabase.ts';
 import {
   INITIAL_CHAT_STATUS,
   resolveStatusAfterTools,
   resolveStatusBeforeTools,
 } from './src/utils/chatStatusLogic.ts';
+import {
+  BCV_API_URL,
+  FALLBACK_BCV_RATE,
+  parseBcvApiResponse,
+} from './src/utils/debtLogic.ts';
 import type { ChatAction } from './src/types/wopy.ts';
 
 dotenv.config();
@@ -56,6 +64,27 @@ interface ChatRequestBody {
   activeCustomerId?: string | null;
   userName?: string;
   storeName?: string;
+  bcvRate?: number;
+}
+
+async function resolveServerBcvRate(clientRate?: number): Promise<number> {
+  if (typeof clientRate === 'number' && Number.isFinite(clientRate) && clientRate > 0) {
+    return clientRate;
+  }
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 1500);
+    const resp = await fetch(BCV_API_URL, { signal: controller.signal });
+    clearTimeout(timeout);
+    if (resp.ok) {
+      const json = await resp.json();
+      const parsed = parseBcvApiResponse(json);
+      if (parsed && parsed > 0) return parsed;
+    }
+  } catch {
+    // Fall back gracefully if external BCV endpoint is unreachable
+  }
+  return FALLBACK_BCV_RATE;
 }
 
 function toGeminiContents(messages: IncomingMessage[]): Content[] {
@@ -173,7 +202,11 @@ async function startServer() {
       });
 
       const supabase = createWopySupabaseClient();
-      let chatContext = await fetchChatContextSnapshot(supabase);
+      const [chatContextInitial, effectiveBcvRate] = await Promise.all([
+        fetchChatContextSnapshot(supabase),
+        resolveServerBcvRate(body.bcvRate),
+      ]);
+      let chatContext = chatContextInitial;
       const userName = body.userName?.trim() || 'Mónica';
       const storeName = body.storeName?.trim() || 'Wopy';
       let nextActiveCustomerId: string | null = body.activeCustomerId || null;
@@ -218,6 +251,7 @@ async function startServer() {
             storeName,
             context: chatContext,
             activeCustomerId: nextActiveCustomerId,
+            bcvRate: effectiveBcvRate,
           }),
           tools,
         },
@@ -253,6 +287,8 @@ async function startServer() {
                 supabase,
                 snapshot: chatContext,
                 activeCustomerId: nextActiveCustomerId,
+                bcvRate: effectiveBcvRate,
+                storeName,
               });
               chatContext = exec.snapshot;
               nextActiveCustomerId = exec.activeCustomerId;
@@ -316,6 +352,7 @@ async function startServer() {
               storeName,
               context: chatContext,
               activeCustomerId: nextActiveCustomerId,
+              bcvRate: effectiveBcvRate,
             }),
             tools,
           },
@@ -350,6 +387,50 @@ async function startServer() {
         code: mapped.code,
       });
       res.end();
+    }
+  });
+
+  app.post('/api/inventory/bulk-price', async (req, res) => {
+    try {
+      const body = req.body as {
+        updates?: Array<{ productId?: string; newPriceUsd?: number }>;
+      };
+      const rawUpdates = Array.isArray(body?.updates) ? body.updates : [];
+      const sanitized = rawUpdates
+        .filter(
+          (u) =>
+            typeof u?.productId === 'string' &&
+            u.productId.trim().length > 0 &&
+            typeof u?.newPriceUsd === 'number' &&
+            Number.isFinite(u.newPriceUsd) &&
+            u.newPriceUsd > 0
+        )
+        .map((u) => ({
+          productId: String(u.productId).trim(),
+          newPriceUsd: Number(u.newPriceUsd),
+        }));
+
+      if (sanitized.length === 0) {
+        res
+          .status(400)
+          .json({ error: 'Se requiere al menos un producto con precio válido.' });
+        return;
+      }
+
+      const supabase = createWopySupabaseClient();
+      const updatedCount = await applyBulkInventoryPriceUpdateInSupabase(
+        supabase,
+        sanitized
+      );
+      res.json({ ok: true, updatedCount });
+    } catch (err: unknown) {
+      console.error('[Wopy /api/inventory/bulk-price error]', err);
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'No se pudieron aplicar los cambios de precio.',
+      });
     }
   });
 

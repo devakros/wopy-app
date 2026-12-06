@@ -240,3 +240,44 @@ test('assembleWorkspaceSnapshot computes partial payment breakdown and separates
   assert.equal(snapshot.archivedDebts[0].isArchived, true);
 });
 
+test('assembleWorkspaceSnapshot maps cash purchases (compra) into customer purchases as Pagado', () => {
+  const now = new Date('2026-12-06T15:00:00.000Z');
+  const snapshot = assembleWorkspaceSnapshot(
+    {
+      categories: [],
+      inventoryRows: [],
+      clientRows: [
+        {
+          id: 'cli_cash',
+          name: 'Valeria',
+          phone: '04120001122',
+          status: 'al_dia',
+          confidence: 'alta',
+          gender: 'Femenino',
+          notes: '',
+          created_at: '2026-12-06T12:00:00.000Z',
+        },
+      ],
+      activityRows: [
+        {
+          id: 'act_cash_1',
+          client_id: 'cli_cash',
+          action_type: 'compra',
+          description: 'Venta al contado: Camisa Polo (x2)',
+          amount: 50,
+          created_at: '2026-12-06T12:00:00.000Z',
+        },
+      ],
+      debtRows: [],
+    },
+    now
+  );
+
+  assert.equal(snapshot.customers[0].purchases?.length, 1);
+  assert.equal(snapshot.customers[0].purchases?.[0].itemName, 'Camisa Polo (x2)');
+  assert.equal(snapshot.customers[0].purchases?.[0].amountUsd, 50);
+  assert.equal(snapshot.customers[0].purchases?.[0].statusLabel, 'Pagado');
+  assert.equal(snapshot.customers[0].purchases?.[0].statusTone, 'green');
+});
+
+

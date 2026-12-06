@@ -125,7 +125,14 @@ export type ChatActionType =
   | 'account_status'
   | 'pending_debts_summary'
   | 'client_history'
-  | 'inventory_checked';
+  | 'inventory_checked'
+  | 'collection_reminder'
+  | 'debtors_ranking'
+  | 'inventory_stock_detail'
+  | 'bulk_price_preview'
+  | 'sale_completed'
+  | 'daily_financial_report'
+  | 'critical_stock_alert';
 
 export interface ChatDebtCardPayload {
   debtId?: string;
@@ -155,6 +162,141 @@ export interface ChatHistoryCardPayload {
   trustLevel: CustomerTrustLevel;
 }
 
+export interface ChatCollectionReminderPayload {
+  clientId: string;
+  customerName: string;
+  phoneDigits?: string;
+  statusLabel: CustomerStatus;
+  trustLevel: CustomerTrustLevel;
+  debtUsd: number;
+  vesAmount: number;
+  bcvRate: number;
+  dueDateLabel: string;
+  overdueDays?: number;
+  productSummary?: string;
+  toneLabel: string;
+  message: string;
+  whatsappUrl: string;
+}
+
+export interface ChatDebtorRankingEntry {
+  rank: number;
+  clientId?: string;
+  customerName: string;
+  totalDebtUsd: number;
+  totalDebtVes: number;
+  status: DebtStatus;
+  overdueDays?: number;
+  debtsCount: number;
+  dueDateLabel: string;
+}
+
+export interface ChatDebtorsRankingPayload {
+  title: string;
+  totalPendingUsd: number;
+  totalPendingVes: number;
+  bcvRate: number;
+  entries: ChatDebtorRankingEntry[];
+}
+
+export interface ChatInventoryItemSummary {
+  id: string;
+  name: string;
+  category: string;
+  sizes: string;
+  stock: number;
+  priceUsd: number;
+  priceVes: number;
+  isPreorder: boolean;
+  stockStatusLabel: 'Disponible' | 'Stock bajo' | 'Agotado' | 'Pre-orden';
+}
+
+export interface ChatInventoryStockPayload {
+  query: string;
+  bcvRate: number;
+  totalUnits: number;
+  items: ChatInventoryItemSummary[];
+}
+
+export interface ChatBulkPriceUpdateEntry {
+  productId: string;
+  name: string;
+  category: string;
+  oldPriceUsd: number;
+  newPriceUsd: number;
+  oldPriceVes: number;
+  newPriceVes: number;
+}
+
+export interface ChatBulkPricePreviewPayload {
+  previewId: string;
+  queryLabel: string;
+  adjustmentLabel: string;
+  bcvRate: number;
+  updates: ChatBulkPriceUpdateEntry[];
+  initialStatus?: 'pending' | 'applied' | 'cancelled';
+}
+
+export interface ChatSaleCompletedItem {
+  productId?: string;
+  name: string;
+  quantity: number;
+  unitPriceUsd: number;
+  subtotalUsd: number;
+  remainingStock?: number;
+}
+
+export interface ChatSaleCompletedPayload {
+  clientId: string;
+  customerName: string;
+  isNewClient: boolean;
+  statusLabel: CustomerStatus;
+  trustLevel: CustomerTrustLevel;
+  totalUsd: number;
+  totalVes: number;
+  bcvRate: number;
+  items: ChatSaleCompletedItem[];
+  paymentLabel: string;
+  dateLabel: string;
+}
+
+export interface ChatDailyFinancialReportPayload {
+  dateLabel: string;
+  bcvRate: number;
+  cashSalesUsd: number;
+  cashSalesCount: number;
+  collectionsPaidUsd: number;
+  collectionsCount: number;
+  totalIncomeUsd: number;
+  totalIncomeVes: number;
+  newCreditUsd: number;
+  newCreditCount: number;
+  pendingReceivablesUsd: number;
+  pendingReceivablesVes: number;
+  overdueReceivablesUsd: number;
+  overdueDebtorsCount: number;
+  activeDebtorsCount: number;
+}
+
+export interface ChatCriticalStockItem {
+  productId: string;
+  name: string;
+  category: string;
+  sizes: string;
+  stock: number;
+  suggestedOrderQty: number;
+  unitPriceUsd: number;
+}
+
+export interface ChatCriticalStockAlertPayload {
+  threshold: number;
+  bcvRate: number;
+  storeName: string;
+  items: ChatCriticalStockItem[];
+  supplierOrderText: string;
+  supplierWhatsappUrl: string;
+}
+
 export interface ChatAction {
   type: ChatActionType;
   customer?: Customer;
@@ -163,6 +305,13 @@ export interface ChatAction {
   debtCard?: ChatDebtCardPayload;
   pendingDebts?: ChatPendingDebtEntry[];
   historyCard?: ChatHistoryCardPayload;
+  collectionReminder?: ChatCollectionReminderPayload;
+  debtorsRanking?: ChatDebtorsRankingPayload;
+  inventoryDetail?: ChatInventoryStockPayload;
+  bulkPricePreview?: ChatBulkPricePreviewPayload;
+  saleCompleted?: ChatSaleCompletedPayload;
+  dailyFinancialReport?: ChatDailyFinancialReportPayload;
+  criticalStockAlert?: ChatCriticalStockAlertPayload;
 }
 
 export interface ChatAttachment {

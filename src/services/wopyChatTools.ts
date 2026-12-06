@@ -3,12 +3,24 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
   ChatAction,
   Customer,
+  CustomerGender,
   DebtLineItem,
   InventoryStockFilter,
 } from '../types/wopy.ts';
 import { findCustomersByQuery } from '../utils/customerLogic.ts';
-import { normalizeSearchText } from '../utils/debtLogic.ts';
-import { filterAndSortInventory } from '../utils/inventoryLogic.ts';
+import {
+  convertUsdToVes,
+  normalizeSearchText,
+} from '../utils/debtLogic.ts';
+import {
+  buildDailyFinancialReport,
+  buildInventoryStockDetail,
+  buildPersonalizedReminder,
+  computeBulkPriceAdjustments,
+  findCriticalStockProducts,
+  rankTopDebtors,
+  resolveEffectiveBcvRate,
+} from '../utils/managerAgentLogic.ts';
 import {
   buildPendingDebtsSummaryRows,
   computeRelativeIsoDate,
@@ -21,6 +33,7 @@ import {
   fetchChatContextSnapshot,
   formatCustomerQuickSummary,
   getClientAccountStatusFromSupabase,
+  registerCashSaleInSupabase,
   registerDebtInSupabase,
   registerDebtPaymentInSupabase,
   updateClientInSupabase,
@@ -207,6 +220,134 @@ export const WOPY_TOOL_DECLARATIONS: FunctionDeclaration[] = [
       properties: {},
     },
   },
+  {
+    name: 'draft_collection_reminder',
+    description:
+      'Redacta un mensaje personalizado de recordatorio de cobro adaptado a la deuda real, mora y nivel de confianza del cliente en Supabase, con botones de WhatsApp, Copiar y Editar.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        customerIdOrName: {
+          type: Type.STRING,
+          description: 'Nombre o ID del cliente.',
+        },
+        customAngle: {
+          type: Type.STRING,
+          description:
+            'Indicación opcional de tono o detalle extra (ej. ofrecer pago móvil o plazo hoy).',
+        },
+      },
+      required: ['customerIdOrName'],
+    },
+  },
+  {
+    name: 'rank_top_debtors',
+    description:
+      'Rankea a los mayores deudores de mayor a menor saldo pendiente en USD y Bs. Úsalo cuando pregunten quiénes deben más.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        limit: {
+          type: Type.NUMBER,
+          description: 'Cantidad máxima de deudores a mostrar (por defecto 10).',
+        },
+        onlyOverdue: {
+          type: Type.BOOLEAN,
+          description: 'True para filtrar solo los que están en mora.',
+        },
+      },
+    },
+  },
+  {
+    name: 'preview_bulk_price_update',
+    description:
+      'Calcula una vista previa de aumento o descuento masivo de precios por porcentaje o monto fijo en USD para un producto o categoría SIN modificar Supabase todavía. Muestra botones Aplicar cambios / Cancelar.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        queryOrCategory: {
+          type: Type.STRING,
+          description:
+            'Categoría o producto objetivo (ej. "camisas", "calzado", "todos").',
+        },
+        percentChange: {
+          type: Type.NUMBER,
+          description: 'Porcentaje de cambio (ej. 10 para +10%, -15 para -15%).',
+        },
+        fixedDeltaUsd: {
+          type: Type.NUMBER,
+          description: 'Cambio fijo en USD opcional (ej. 5 o -2).',
+        },
+      },
+      required: ['queryOrCategory'],
+    },
+  },
+  {
+    name: 'register_cash_sale',
+    description:
+      'Registra en una sola transacción encadenada una venta pagada completa (de contado): crea o actualiza al cliente con status al_dia, descuenta stock del inventario y guarda la compra en client_activity_log.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        customerName: {
+          type: Type.STRING,
+          description: 'Nombre del cliente.',
+        },
+        amountUsd: {
+          type: Type.NUMBER,
+          description: 'Total pagado en USD (opcional si los productos tienen precio).',
+        },
+        whatsapp: {
+          type: Type.STRING,
+          description: 'Teléfono WhatsApp si fue indicado.',
+        },
+        gender: {
+          type: Type.STRING,
+          description: 'Femenino, Masculino u Otro.',
+        },
+        items: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              productName: { type: Type.STRING },
+              quantity: { type: Type.NUMBER },
+              unitPriceUsd: { type: Type.NUMBER },
+            },
+            required: ['productName'],
+          },
+        },
+      },
+      required: ['customerName'],
+    },
+  },
+  {
+    name: 'get_daily_financial_report',
+    description:
+      'Genera el reporte financiero flash de caja diaria: ventas al contado hoy, abonos cobrados hoy, nuevo crédito fiado hoy y total de cuentas por cobrar en USD y Bs.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+  {
+    name: 'check_critical_stock',
+    description:
+      'Detecta productos con stock por debajo de un umbral de unidades (ej. menos de 5 unidades) y genera una lista de compras accionable para proveedor.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        threshold: {
+          type: Type.NUMBER,
+          description: 'Umbral mínimo de unidades (por defecto 5).',
+        },
+        queryOrCategory: {
+          type: Type.STRING,
+          description: 'Filtro opcional de categoría o producto.',
+        },
+      },
+    },
+  },
 ];
 
 export function resolveCustomerInSnapshot(
@@ -235,6 +376,7 @@ export function buildWopySystemInstruction(params: {
   storeName?: string;
   context: ChatContextSnapshot;
   activeCustomerId?: string | null;
+  bcvRate?: number;
   now?: Date;
 }): string {
   const {
@@ -242,9 +384,11 @@ export function buildWopySystemInstruction(params: {
     storeName,
     context,
     activeCustomerId,
+    bcvRate,
     now = new Date(),
   } = params;
 
+  const effectiveBcv = resolveEffectiveBcvRate(bcvRate);
   const todayIso = toIsoDateString(now);
   const todayFormatted = formatCardSpanishDate(now);
   const activeCustomer = activeCustomerId
@@ -262,7 +406,7 @@ export function buildWopySystemInstruction(params: {
           .slice(0, 25)
           .map(
             (p) =>
-              `- ${p.name} | $${p.price} | Talla:${p.sizes} | Stock:${p.isPreorder ? 'Pre' : p.stock}`
+              `- ${p.name} (${p.category}) | $${p.price} | Talla:${p.sizes} | Stock:${p.isPreorder ? 'Pre' : p.stock}`
           )
           .join('\n')
       : 'Vacío.';
@@ -278,15 +422,24 @@ export function buildWopySystemInstruction(params: {
           .join('\n')
       : 'Ninguna.';
 
-  return `Eres Wopy, asistente comercial de ${storeName || 'la tienda'} para ${userName} (conectado a Supabase). Fecha hoy: ${todayIso} (${todayFormatted}).
+  return `Eres Wopy, asistente gerencial integral de ${storeName || 'la tienda'} para ${userName} (conectado en tiempo real a Supabase). Hoy: ${todayIso} (${todayFormatted}). Tasa BCV: ${effectiveBcv.toFixed(2)} Bs/$.
 
 Reglas:
-- Español natural, cercano y directo (sin markdown pesado ni listas largas). No dibujes tarjetas en texto; la app las renderiza debajo.
+- Español natural, gerencial, claro y directo (sin markdown pesado ni dibujar tablas/tarjetas en texto; la app renderiza tarjetas interactivas debajo).
 - Saludo: "Hola ${userName}, ¿en qué te puedo ayudar hoy?"
-- Cliente nuevo -> create_customer. Si faltó teléfono, confirma breve y pregunta "¿Tienes su número de WhatsApp?". Al recibir número -> update_customer_whatsapp y confirma.
-- Fiado -> register_debt (omite fecha si no la dieron). Si devuelve needsDueDate:true, pregunta SOLO "¿Cuándo debería pagarte [Nombre] esa deuda?". Al recibir fecha/plazo -> update_debt_due_date (usa daysFromNow o dueDateInput).
-- Abono -> register_debt_payment. Si isSettled:false, confirma breve arriba (la app añade "¿Quieres que actualicemos la fecha de pago?" debajo). Si isSettled:true, celebra breve que saldó y se archivó (la app muestra tarjeta y puntaje debajo).
-- Consultas -> get_client_account_status ("¿Cuánto me debe X?"), list_pending_debts ("¿Quién me debe?"), check_inventory_stock.
+- Cliente nuevo sin compra -> create_customer. Si faltó teléfono, pregunta "¿Tienes su número de WhatsApp?". Al recibir número -> update_customer_whatsapp.
+- Venta pagada completa / de contado (ej. "Vendí X a Y, pagó completo") -> register_cash_sale (crea cliente al día si es nuevo, descuenta stock y registra compra en una transacción).
+- Fiado / crédito -> register_debt (omite fecha si no la dieron). Si devuelve needsDueDate:true, pregunta SOLO "¿Cuándo debería pagarte [Nombre] esa deuda?". Al recibir fecha -> update_debt_due_date.
+- Abono -> register_debt_payment.
+- Cobranzas personalizadas:
+  * "Escríbele a [Cliente] un recordatorio..." -> draft_collection_reminder (la app muestra tarjeta con mensaje editable, Copiar y WhatsApp).
+  * "¿Quiénes deben más?" / ranking -> rank_top_debtors.
+  * "¿Cuánto me debe X?" -> get_client_account_status. "¿Quién me debe?" -> list_pending_debts.
+- Inventario y precios:
+  * "¿Cuántos [producto] quedan?" / stock / precio -> check_inventory_stock.
+  * "Sube/baja X% a [categoría/producto]" -> preview_bulk_price_update (NUNCA digas que ya se aplicó; explica que mostraste la vista previa para confirmar con Aplicar cambios o Cancelar).
+  * "¿Qué productos están por debajo de X unidades?" / stock crítico -> check_critical_stock (la app incluye botón de lista de compras para proveedor).
+- Caja diaria y reporte financiero flash ("¿Cuánto vendimos hoy y cuánto hay pendiente?") -> get_daily_financial_report.
 
 Contexto (${todayIso}):
 - Cliente activo: ${activeCustomer ? `${activeCustomer.name} (${activeCustomer.id})` : 'Ninguno'}
@@ -302,6 +455,8 @@ export interface ExecuteWopyToolContext {
   supabase: SupabaseClient;
   snapshot: ChatContextSnapshot;
   activeCustomerId: string | null;
+  bcvRate?: number;
+  storeName?: string;
   now?: Date;
 }
 
@@ -320,6 +475,8 @@ export async function executeWopyToolCall(
 ): Promise<ExecuteWopyToolResult> {
   let { snapshot, activeCustomerId } = ctx;
   const now = ctx.now ?? new Date();
+  const effectiveBcvRate = resolveEffectiveBcvRate(ctx.bcvRate);
+  const storeName = ctx.storeName?.trim() || 'Wopy';
   let mutated = false;
   const actionsToAppend: ChatAction[] = [];
 
@@ -532,26 +689,25 @@ export async function executeWopyToolCall(
         ? (args.stockFilter as InventoryStockFilter)
         : 'all';
 
-    const matches = filterAndSortInventory(snapshot.products, {
+    const detail = buildInventoryStockDetail(
+      snapshot.products,
       query,
-      stockFilter: rawFilter,
-      category: 'Todas',
-      sortBy: 'recent',
+      effectiveBcvRate,
+      rawFilter
+    );
+
+    actionsToAppend.push({
+      type: 'inventory_stock_detail',
+      inventoryDetail: detail,
     });
 
     return {
       toolResult: {
         ok: true,
-        count: matches.length,
-        products: matches.slice(0, 25).map((p) => ({
-          id: p.id,
-          name: p.name,
-          category: p.category,
-          priceUsd: p.price,
-          sizes: p.sizes,
-          stock: p.stock,
-          isPreorder: Boolean(p.isPreorder),
-        })),
+        count: detail.items.length,
+        totalUnits: detail.totalUnits,
+        bcvRate: detail.bcvRate,
+        products: detail.items,
       },
       snapshot,
       activeCustomerId,
@@ -1012,12 +1168,7 @@ export async function executeWopyToolCall(
   }
 
   if (callName === 'list_pending_debts') {
-    const entries = buildPendingDebtsSummaryRows(
-      snapshot.debts.map((d) => ({
-        ...d,
-        createdAt: '',
-      }))
-    );
+    const entries = buildPendingDebtsSummaryRows(snapshot.debts);
     actionsToAppend.push({
       type: 'pending_debts_summary',
       pendingDebts: entries,
@@ -1028,6 +1179,295 @@ export async function executeWopyToolCall(
         ok: true,
         count: entries.length,
         pendingDebts: entries,
+      },
+      snapshot,
+      activeCustomerId,
+      mutated,
+      actionsToAppend,
+    };
+  }
+
+  if (callName === 'draft_collection_reminder') {
+    const targetHint =
+      typeof args.customerIdOrName === 'string'
+        ? args.customerIdOrName.trim()
+        : '';
+    const matched = resolveCustomerInSnapshot(
+      snapshot.customers,
+      targetHint,
+      activeCustomerId
+    );
+
+    if (!matched) {
+      return {
+        toolResult: {
+          ok: false,
+          error: 'No encontré a ese cliente registrado en Supabase.',
+        },
+        snapshot,
+        activeCustomerId,
+        mutated,
+        actionsToAppend,
+      };
+    }
+
+    activeCustomerId = matched.id;
+    const reminder = buildPersonalizedReminder({
+      customer: matched,
+      debts: snapshot.debts,
+      bcvRate: effectiveBcvRate,
+      storeName,
+      customAngle:
+        typeof args.customAngle === 'string' ? args.customAngle : undefined,
+    });
+
+    actionsToAppend.push({
+      type: 'collection_reminder',
+      customer: matched,
+      collectionReminder: reminder,
+    });
+
+    return {
+      toolResult: {
+        ok: true,
+        reminder,
+      },
+      snapshot,
+      activeCustomerId,
+      mutated,
+      actionsToAppend,
+    };
+  }
+
+  if (callName === 'rank_top_debtors') {
+    const limit =
+      typeof args.limit === 'number' && Number.isFinite(args.limit)
+        ? args.limit
+        : 10;
+    const onlyOverdue = Boolean(args.onlyOverdue);
+    const ranking = rankTopDebtors(snapshot.debts, effectiveBcvRate, {
+      limit,
+      onlyOverdue,
+    });
+
+    actionsToAppend.push({
+      type: 'debtors_ranking',
+      debtorsRanking: ranking,
+    });
+
+    return {
+      toolResult: {
+        ok: true,
+        ...ranking,
+      },
+      snapshot,
+      activeCustomerId,
+      mutated,
+      actionsToAppend,
+    };
+  }
+
+  if (callName === 'preview_bulk_price_update') {
+    const queryOrCategory = String(args.queryOrCategory || '').trim();
+    const percentChange =
+      typeof args.percentChange === 'number' && Number.isFinite(args.percentChange)
+        ? args.percentChange
+        : 0;
+    const fixedDeltaUsd =
+      typeof args.fixedDeltaUsd === 'number' && Number.isFinite(args.fixedDeltaUsd)
+        ? args.fixedDeltaUsd
+        : 0;
+
+    if (percentChange === 0 && fixedDeltaUsd === 0) {
+      return {
+        toolResult: {
+          ok: false,
+          error:
+            'Indica un porcentaje o monto fijo para calcular el ajuste de precios.',
+        },
+        snapshot,
+        activeCustomerId,
+        mutated,
+        actionsToAppend,
+      };
+    }
+
+    const preview = computeBulkPriceAdjustments(snapshot.products, {
+      queryOrCategory: queryOrCategory || 'todos',
+      percentChange,
+      fixedDeltaUsd,
+      bcvRate: effectiveBcvRate,
+    });
+
+    if (preview.updates.length === 0) {
+      return {
+        toolResult: {
+          ok: false,
+          error: `No encontré productos que coincidan con "${queryOrCategory}".`,
+        },
+        snapshot,
+        activeCustomerId,
+        mutated,
+        actionsToAppend,
+      };
+    }
+
+    actionsToAppend.push({
+      type: 'bulk_price_preview',
+      bulkPricePreview: preview,
+    });
+
+    return {
+      toolResult: {
+        ok: true,
+        requiresConfirmation: true,
+        affectedCount: preview.updates.length,
+        preview,
+      },
+      snapshot,
+      activeCustomerId,
+      mutated: false,
+      actionsToAppend,
+    };
+  }
+
+  if (callName === 'register_cash_sale') {
+    const customerName = String(args.customerName || '').trim();
+    const rawItems = Array.isArray(args.items) ? args.items : [];
+    const mappedItems = rawItems
+      .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === 'object'))
+      .map((rec) => ({
+        name: String(rec.productName || '').trim(),
+        quantity: Math.max(1, Math.round(Number(rec.quantity) || 1)),
+        unitPriceUsd:
+          typeof rec.unitPriceUsd === 'number' && Number.isFinite(rec.unitPriceUsd)
+            ? rec.unitPriceUsd
+            : undefined,
+      }))
+      .filter((it) => it.name.length > 0);
+
+    const rawGender =
+      typeof args.gender === 'string' ? args.gender.trim() : undefined;
+    const normalizedGender: CustomerGender | undefined =
+      rawGender === 'Masculino' || rawGender === 'Otro' || rawGender === 'Femenino'
+        ? rawGender
+        : undefined;
+
+    const existingCustomer = resolveCustomerInSnapshot(
+      snapshot.customers,
+      customerName,
+      activeCustomerId
+    );
+    const exactMatch =
+      existingCustomer &&
+      normalizeSearchText(existingCustomer.name) ===
+        normalizeSearchText(customerName)
+        ? existingCustomer
+        : undefined;
+
+    const saleRes = await registerCashSaleInSupabase(ctx.supabase, {
+      clientId: exactMatch?.id,
+      customerName,
+      whatsapp: typeof args.whatsapp === 'string' ? args.whatsapp : undefined,
+      gender: normalizedGender,
+      amountUsd:
+        typeof args.amountUsd === 'number' && Number.isFinite(args.amountUsd)
+          ? args.amountUsd
+          : undefined,
+      items: mappedItems,
+    });
+
+    mutated = true;
+    snapshot = await fetchChatContextSnapshot(ctx.supabase);
+    const syncedCustomer = snapshot.customers.find(
+      (c) => c.id === saleRes.clientId
+    );
+    activeCustomerId = saleRes.clientId;
+
+    const salePayload = {
+      clientId: saleRes.clientId,
+      customerName: saleRes.customerName,
+      isNewClient: saleRes.isNewClient,
+      statusLabel: saleRes.statusLabel,
+      trustLevel: saleRes.trustLevel,
+      totalUsd: saleRes.totalUsd,
+      totalVes: convertUsdToVes(saleRes.totalUsd, effectiveBcvRate),
+      bcvRate: effectiveBcvRate,
+      items: saleRes.items,
+      paymentLabel: 'Pago completo de contado',
+      dateLabel: formatCardSpanishDate(now),
+    };
+
+    actionsToAppend.push({
+      type: 'sale_completed',
+      customer: syncedCustomer,
+      saleCompleted: salePayload,
+    });
+
+    return {
+      toolResult: {
+        ok: true,
+        ...salePayload,
+      },
+      snapshot,
+      activeCustomerId,
+      mutated,
+      actionsToAppend,
+    };
+  }
+
+  if (callName === 'get_daily_financial_report') {
+    const report = buildDailyFinancialReport({
+      activityRows: snapshot.activityRows,
+      debts: snapshot.debts,
+      bcvRate: effectiveBcvRate,
+      now,
+    });
+
+    actionsToAppend.push({
+      type: 'daily_financial_report',
+      dailyFinancialReport: report,
+    });
+
+    return {
+      toolResult: {
+        ok: true,
+        ...report,
+      },
+      snapshot,
+      activeCustomerId,
+      mutated,
+      actionsToAppend,
+    };
+  }
+
+  if (callName === 'check_critical_stock') {
+    const threshold =
+      typeof args.threshold === 'number' && Number.isFinite(args.threshold)
+        ? args.threshold
+        : 5;
+    const queryOrCategory =
+      typeof args.queryOrCategory === 'string'
+        ? args.queryOrCategory
+        : undefined;
+
+    const alert = findCriticalStockProducts(snapshot.products, threshold, {
+      queryOrCategory,
+      bcvRate: effectiveBcvRate,
+      storeName,
+    });
+
+    actionsToAppend.push({
+      type: 'critical_stock_alert',
+      criticalStockAlert: alert,
+    });
+
+    return {
+      toolResult: {
+        ok: true,
+        threshold: alert.threshold,
+        count: alert.items.length,
+        items: alert.items,
       },
       snapshot,
       activeCustomerId,

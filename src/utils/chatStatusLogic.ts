@@ -10,20 +10,39 @@ export const INITIAL_CHAT_STATUS: ChatLoadingStatus = {
   label: 'Analizando solicitud...',
 };
 
+const WRITE_TOOL_NAMES = new Set([
+  'create_customer',
+  'register_debt',
+  'register_debt_payment',
+  'register_cash_sale',
+]);
+
+const QUERY_TOOL_NAMES = new Set([
+  'draft_collection_reminder',
+  'rank_top_debtors',
+  'check_inventory_stock',
+  'preview_bulk_price_update',
+  'get_daily_financial_report',
+  'check_critical_stock',
+  'list_pending_debts',
+  'get_client_account_status',
+  'find_customers',
+]);
+
 export function resolveStatusBeforeTools(
   toolNames: string[]
 ): ChatLoadingStatus {
-  if (
-    toolNames.some(
-      (name) =>
-        name === 'create_customer' ||
-        name === 'register_debt' ||
-        name === 'register_debt_payment'
-    )
-  ) {
+  if (toolNames.some((name) => WRITE_TOOL_NAMES.has(name))) {
     return {
       phase: 'database',
       label: 'Registrando en Supabase...',
+    };
+  }
+
+  if (toolNames.some((name) => QUERY_TOOL_NAMES.has(name))) {
+    return {
+      phase: 'database',
+      label: 'Consultando Supabase...',
     };
   }
 
@@ -44,14 +63,7 @@ export function resolveStatusAfterTools(params: {
     };
   }
 
-  if (
-    params.toolNames.some(
-      (name) =>
-        name === 'create_customer' ||
-        name === 'register_debt' ||
-        name === 'register_debt_payment'
-    )
-  ) {
+  if (params.toolNames.some((name) => WRITE_TOOL_NAMES.has(name))) {
     return {
       phase: 'database',
       label: 'Registrando en Supabase...',

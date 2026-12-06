@@ -1,8 +1,12 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
   CategoryItem,
+  ChatSaleCompletedItem,
   Customer,
+  CustomerGender,
   CustomerStatus,
+  CustomerTrustLevel,
+  DebtItem,
   ProductItem,
 } from '../types/wopy';
 import {
@@ -85,22 +89,14 @@ export async function fetchWorkspaceSnapshot(
 export interface ChatContextSnapshot {
   customers: Customer[];
   products: ProductItem[];
-  debts: Array<{
-    id: string;
-    clientId?: string;
-    customerName: string;
-    amountUsd: number;
-    dueDateLabel: string;
-    dueDateRaw?: string | null;
-    status: 'overdue' | 'pending';
-    items?: Array<{ name: string; quantity: number; priceUsd?: number }>;
-  }>;
+  debts: DebtItem[];
+  activityRows: SupabaseActivityRow[];
 }
 
 export async function fetchChatContextSnapshot(
   client: SupabaseClient
 ): Promise<ChatContextSnapshot> {
-  const [invRes, cliRes, debtRes] = await Promise.all([
+  const [invRes, cliRes, debtRes, actRes] = await Promise.all([
     client
       .from('inventory')
       .select('id, name, price, size, stock, status, categories(name)')
@@ -118,37 +114,33 @@ export async function fetchChatContextSnapshot(
       .neq('status', 'archivada')
       .gt('total_amount', 0)
       .order('created_at', { ascending: false }),
+    client
+      .from('client_activity_log')
+      .select('id, client_id, action_type, description, amount, created_at')
+      .order('created_at', { ascending: false })
+      .limit(200),
   ]);
 
   if (invRes.error) throw invRes.error;
   if (cliRes.error) throw cliRes.error;
   if (debtRes.error) throw debtRes.error;
+  if (actRes.error) throw actRes.error;
+
+  const activityRows = (actRes.data ?? []) as unknown as SupabaseActivityRow[];
 
   const snap = assembleWorkspaceSnapshot({
     categories: [],
     inventoryRows: (invRes.data ?? []) as unknown as SupabaseInventoryRow[],
     clientRows: (cliRes.data ?? []) as unknown as SupabaseClientRow[],
-    activityRows: [],
+    activityRows,
     debtRows: (debtRes.data ?? []) as unknown as SupabaseDebtRow[],
   });
 
   return {
     customers: snap.customers,
     products: snap.products,
-    debts: snap.debts.map((d) => ({
-      id: d.id,
-      clientId: d.clientId,
-      customerName: d.customerName,
-      amountUsd: d.amountUsd,
-      dueDateLabel: d.dueDateLabel,
-      dueDateRaw: d.dueDateRaw,
-      status: d.status,
-      items: d.items?.map((i) => ({
-        name: i.name,
-        quantity: i.quantity,
-        priceUsd: i.priceUsd,
-      })),
-    })),
+    debts: snap.debts,
+    activityRows,
   };
 }
 
@@ -1491,6 +1483,311 @@ export async function deleteDebtInSupabase(
   if (delErr) throw delErr;
 
   await recalculateClientStatusInSupabase(client, String(debtRow.client_id));
+}
+
+export async function applyBulkInventoryPriceUpdateInSupabase(
+  client: SupabaseClient,
+  updates: Array<{ productId: string; newPriceUsd: number }>
+): Promise<number> {
+  const cleanUpdates = updates.filter(
+    (u) =>
+      Boolean(u.productId?.trim()) &&
+      typeof u.newPriceUsd === 'number' &&
+      Number.isFinite(u.newPriceUsd) &&
+      u.newPriceUsd > 0
+  );
+
+  if (cleanUpdates.length === 0) {
+    throw new Error('No hay precios válidos para actualizar.');
+  }
+
+  await Promise.all(
+    cleanUpdates.map(async (u) => {
+      const roundedPrice = Math.max(
+        0.01,
+        Math.round(u.newPriceUsd * 100) / 100
+      );
+      const { error } = await client
+        .from('inventory')
+        .update({ price: roundedPrice })
+        .eq('id', u.productId);
+      if (error) throw error;
+    })
+  );
+
+  return cleanUpdates.length;
+}
+
+export async function registerCashSaleInSupabase(
+  client: SupabaseClient,
+  input: {
+    clientId?: string;
+    customerName: string;
+    whatsapp?: string;
+    gender?: CustomerGender;
+    amountUsd?: number;
+    items?: Array<{
+      productId?: string;
+      name: string;
+      quantity: number;
+      unitPriceUsd?: number;
+    }>;
+  }
+): Promise<{
+  clientId: string;
+  customerName: string;
+  isNewClient: boolean;
+  statusLabel: CustomerStatus;
+  trustLevel: CustomerTrustLevel;
+  totalUsd: number;
+  itemsSummary: string;
+  items: ChatSaleCompletedItem[];
+}> {
+  const cleanName = input.customerName.trim();
+  if (!cleanName) {
+    throw new Error('El nombre del cliente es obligatorio.');
+  }
+
+  const normalizedTarget = normalizeSearchText(cleanName);
+
+  const [clientsRes, invRes] = await Promise.all([
+    client
+      .from('clients')
+      .select('id, name, phone, status, confidence, gender, notes, created_at'),
+    client.from('inventory').select('id, name, price, stock, status'),
+  ]);
+
+  if (clientsRes.error) throw clientsRes.error;
+  if (invRes.error) throw invRes.error;
+
+  const clientRows = (clientsRes.data ?? []) as SupabaseClientRow[];
+  const existingClient =
+    (input.clientId
+      ? clientRows.find((c) => c.id === input.clientId)
+      : undefined) ??
+    clientRows.find(
+      (c) => normalizeSearchText(String(c.name || '')) === normalizedTarget
+    );
+
+  const inventoryList = (invRes.data ?? []) as Array<{
+    id: string;
+    name: string;
+    price: number | string | null;
+    stock: number | null;
+    status: string | null;
+  }>;
+
+  const cleanedItems = (input.items ?? [])
+    .map((item) => ({
+      productId: item.productId,
+      name: item.name.trim(),
+      quantity: Math.max(1, Math.round(item.quantity || 1)),
+      unitPriceUsd: item.unitPriceUsd,
+    }))
+    .filter((item) => item.name.length > 0);
+
+  const deductionsByProductId = new Map<string, number>();
+  const resolvedItems: ChatSaleCompletedItem[] = [];
+  let computedTotal = 0;
+
+  for (const item of cleanedItems) {
+    const matched =
+      (item.productId
+        ? inventoryList.find((inv) => inv.id === item.productId)
+        : undefined) ??
+      inventoryList.find(
+        (inv) => normalizeSearchText(inv.name) === normalizeSearchText(item.name)
+      ) ??
+      inventoryList.find((inv) =>
+        normalizeSearchText(inv.name).includes(normalizeSearchText(item.name))
+      ) ??
+      inventoryList.find((inv) =>
+        normalizeSearchText(item.name).includes(normalizeSearchText(inv.name))
+      );
+
+    const unitPrice =
+      typeof item.unitPriceUsd === 'number' &&
+      Number.isFinite(item.unitPriceUsd) &&
+      item.unitPriceUsd > 0
+        ? Math.round(item.unitPriceUsd * 100) / 100
+        : matched?.price !== undefined && matched.price !== null
+          ? Math.max(0, Math.round((Number(matched.price) || 0) * 100) / 100)
+          : 0;
+
+    const subtotalUsd = Math.round(unitPrice * item.quantity * 100) / 100;
+    computedTotal += subtotalUsd;
+
+    let remainingStock: number | undefined;
+    if (matched) {
+      const prevDeduction = deductionsByProductId.get(matched.id) ?? 0;
+      const nextTotalDeduction = prevDeduction + item.quantity;
+      deductionsByProductId.set(matched.id, nextTotalDeduction);
+      const currentStock = Math.max(0, Math.round(Number(matched.stock) || 0));
+      remainingStock = Math.max(0, currentStock - nextTotalDeduction);
+    }
+
+    resolvedItems.push({
+      productId: matched?.id,
+      name: matched?.name ?? item.name,
+      quantity: item.quantity,
+      unitPriceUsd: unitPrice,
+      subtotalUsd,
+      remainingStock,
+    });
+  }
+
+  const providedAmount =
+    typeof input.amountUsd === 'number' &&
+    Number.isFinite(input.amountUsd) &&
+    input.amountUsd > 0
+      ? Math.round(input.amountUsd * 100) / 100
+      : 0;
+
+  const finalTotalUsd =
+    providedAmount > 0
+      ? providedAmount
+      : Math.round(computedTotal * 100) / 100;
+
+  if (finalTotalUsd <= 0) {
+    throw new Error(
+      'No pude determinar el monto de la venta. Indica el precio o un producto con precio en inventario.'
+    );
+  }
+
+  if (resolvedItems.length === 1 && resolvedItems[0].unitPriceUsd === 0) {
+    const unit =
+      Math.round((finalTotalUsd / resolvedItems[0].quantity) * 100) / 100;
+    resolvedItems[0] = {
+      ...resolvedItems[0],
+      unitPriceUsd: unit,
+      subtotalUsd: finalTotalUsd,
+    };
+  }
+
+  let clientId = '';
+  let customerName = cleanName;
+  let isNewClient = false;
+  let statusLabel: CustomerStatus = 'Al día';
+  let trustLevel: CustomerTrustLevel = 'Alta';
+
+  const cleanPhone = input.whatsapp ? normalizePhoneNumber(input.whatsapp) : '';
+
+  if (!existingClient) {
+    const { data: insertedClient, error: insErr } = await client
+      .from('clients')
+      .insert({
+        name: cleanName,
+        phone: cleanPhone,
+        status: 'al_dia',
+        confidence: 'alta',
+        gender: input.gender ?? 'Femenino',
+        notes: '',
+      })
+      .select('id, name, phone, status, confidence')
+      .single();
+
+    if (insErr) throw insErr;
+    clientId = String(insertedClient.id);
+    customerName = String(insertedClient.name);
+    isNewClient = true;
+
+    const { error: createLogErr } = await client
+      .from('client_activity_log')
+      .insert({
+        client_id: clientId,
+        action_type: 'creacion',
+        description: 'Cliente registrado por compra al contado',
+        amount: 0,
+      });
+    if (createLogErr) throw createLogErr;
+  } else {
+    clientId = existingClient.id;
+    customerName = existingClient.name;
+    const updatePayload: Record<string, unknown> = {};
+    if (cleanPhone && !existingClient.phone) updatePayload.phone = cleanPhone;
+
+    // Only upgrade status/confidence if not currently owing/overdue
+    const hasOpenDebtStatus =
+      existingClient.status === 'deudor' || existingClient.status === 'en_mora';
+    if (!hasOpenDebtStatus) {
+      updatePayload.status = 'al_dia';
+      if (
+        !existingClient.confidence ||
+        existingClient.confidence === 'sin_historial'
+      ) {
+        updatePayload.confidence = 'alta';
+      }
+    }
+
+    if (Object.keys(updatePayload).length > 0) {
+      const { error: updCliErr } = await client
+        .from('clients')
+        .update(updatePayload)
+        .eq('id', clientId);
+      if (updCliErr) throw updCliErr;
+    }
+
+    statusLabel = hasOpenDebtStatus
+      ? existingClient.status === 'en_mora'
+        ? 'En mora'
+        : 'Deudor'
+      : 'Al día';
+    trustLevel =
+      existingClient.confidence === 'baja'
+        ? 'Baja'
+        : existingClient.confidence === 'moderada'
+          ? 'Moderada'
+          : 'Alta';
+  }
+
+  const itemsSummary =
+    resolvedItems.length > 0
+      ? resolvedItems
+          .map((it) => (it.quantity > 1 ? `${it.name} (x${it.quantity})` : it.name))
+          .join(', ')
+      : 'Venta directa';
+
+  const ops: Promise<void>[] = [
+    (async () => {
+      const { error } = await client.from('client_activity_log').insert({
+        client_id: clientId,
+        action_type: 'compra',
+        description: `Venta al contado: ${itemsSummary}`,
+        amount: finalTotalUsd,
+      });
+      if (error) throw error;
+    })(),
+  ];
+
+  for (const [productId, qtyToDeduct] of deductionsByProductId.entries()) {
+    const prod = inventoryList.find((inv) => inv.id === productId);
+    if (!prod) continue;
+    const currentStock = Math.max(0, Math.round(Number(prod.stock) || 0));
+    const newStock = Math.max(0, currentStock - qtyToDeduct);
+    const newStatus = computeInventoryDbStatus(newStock, false);
+    ops.push(
+      (async () => {
+        const { error } = await client
+          .from('inventory')
+          .update({ stock: newStock, status: newStatus })
+          .eq('id', productId);
+        if (error) throw error;
+      })()
+    );
+  }
+
+  await Promise.all(ops);
+
+  return {
+    clientId,
+    customerName,
+    isNewClient,
+    statusLabel,
+    trustLevel,
+    totalUsd: finalTotalUsd,
+    itemsSummary,
+    items: resolvedItems,
+  };
 }
 
 export function formatCustomerQuickSummary(customers: Customer[]): string {

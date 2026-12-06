@@ -642,7 +642,27 @@ export function assembleWorkspaceSnapshot(
         ? Math.max(1, maxOverdueDaysByClient.get(cli.id) ?? 1)
         : undefined;
 
-    const acts = (activityByClient.get(cli.id) ?? []).map((act) => ({
+    const rawClientActs = activityByClient.get(cli.id) ?? [];
+
+    const cashPurchases: CustomerPurchaseItem[] = rawClientActs
+      .filter((act) => act.action_type === 'compra')
+      .map((act) => {
+        const cleanDesc = String(act.description || 'Compra de contado')
+          .replace(/^Venta al contado:\s*/i, '')
+          .replace(/^Compra:\s*/i, '')
+          .trim();
+        return {
+          id: `cash_${act.id}`,
+          dateGroup: formatSpanishDateGroup(act.created_at, now),
+          itemName: cleanDesc || 'Compra al contado',
+          amountUsd: Math.max(0, Number(act.amount) || 0),
+          statusLabel: 'Pagado',
+          statusTone: 'green',
+          iconType: resolveCategoryIconKind(undefined, cleanDesc),
+        };
+      });
+
+    const acts = rawClientActs.map((act) => ({
       id: act.id,
       kind: fromSupabaseActionType(act.action_type),
       description: act.description || 'Actividad registrada',
@@ -663,7 +683,7 @@ export function assembleWorkspaceSnapshot(
       status,
       trustLevel: confidence,
       overdueDays,
-      purchases: purchasesByClient.get(cli.id) ?? [],
+      purchases: [...cashPurchases, ...(purchasesByClient.get(cli.id) ?? [])],
       activityLog: acts,
       createdAt: cli.created_at || now.toISOString(),
       updatedAt: cli.created_at || now.toISOString(),

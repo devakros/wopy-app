@@ -11,12 +11,16 @@ test('INITIAL_CHAT_STATUS starts in analyzing phase', () => {
   assert.equal(INITIAL_CHAT_STATUS.label, 'Analizando solicitud...');
 });
 
-test('resolveStatusBeforeTools maps write vs update/query tool calls accurately', () => {
+test('resolveStatusBeforeTools maps write vs query vs update tool calls accurately', () => {
   assert.deepEqual(resolveStatusBeforeTools(['create_customer']), {
     phase: 'database',
     label: 'Registrando en Supabase...',
   });
   assert.deepEqual(resolveStatusBeforeTools(['register_debt']), {
+    phase: 'database',
+    label: 'Registrando en Supabase...',
+  });
+  assert.deepEqual(resolveStatusBeforeTools(['register_cash_sale']), {
     phase: 'database',
     label: 'Registrando en Supabase...',
   });
@@ -26,7 +30,11 @@ test('resolveStatusBeforeTools maps write vs update/query tool calls accurately'
   });
   assert.deepEqual(resolveStatusBeforeTools(['list_pending_debts']), {
     phase: 'database',
-    label: 'Actualizando base de datos...',
+    label: 'Consultando Supabase...',
+  });
+  assert.deepEqual(resolveStatusBeforeTools(['get_daily_financial_report']), {
+    phase: 'database',
+    label: 'Consultando Supabase...',
   });
 });
 

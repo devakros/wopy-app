@@ -15,8 +15,10 @@ import { WopyHeader } from './components/WopyHeader';
 import { WorkspaceViews } from './components/WorkspaceViews';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import { supabase } from './lib/supabase';
+import { sendWopyChatDirect } from './services/wopyGeminiClient';
 import {
   addMoreToDebtInSupabase,
+  applyBulkInventoryPriceUpdateInSupabase,
   archiveDebtInSupabase,
   createClientInSupabase,
   createProductInSupabase,
@@ -35,7 +37,6 @@ import {
 } from './services/wopySupabase';
 import type {
   AppNotification,
-  ChatAction,
   ChatAttachment,
   ChatMessage,
   Customer,
@@ -53,8 +54,10 @@ import {
   buildCustomerNotifications,
 } from './utils/customerLogic';
 import {
+  BCV_API_URL,
   type CreateDebtInput,
   normalizeSearchText,
+  parseBcvApiResponse,
 } from './utils/debtLogic';
 import {
   DEFAULT_PINNED_IDS,
@@ -64,12 +67,14 @@ import {
 import { type CreateProductInput } from './utils/inventoryLogic';
 import { countUnreadNotifications } from './utils/notificationLogic';
 import {
+  loadCachedBcvRate,
   loadNotes,
   loadNotificationPreferences,
   loadPinnedToolIds,
   loadStoreSettings,
   loadThemePreference,
   loadUserName,
+  saveCachedBcvRate,
   saveNotes,
   saveNotificationPreferences,
   savePinnedToolIds,
@@ -91,10 +96,10 @@ import {
   toolIdToRoute,
 } from './utils/navigationStack';
 import {
-  type ChatLoadingPhase,
   type ChatLoadingStatus,
   INITIAL_CHAT_STATUS,
 } from './utils/chatStatusLogic';
+import { mapGeminiClientError } from './utils/geminiErrorLogic';
 import { resolveIsDarkTheme } from './utils/themeLogic';
 
 export default function App() {
@@ -130,6 +135,7 @@ export default function App() {
   const [storeSettings, setStoreSettings] = useState<StoreSettings>(() =>
     loadStoreSettings()
   );
+  const [bcvRate, setBcvRate] = useState<number>(() => loadCachedBcvRate());
 
   const isOnline = useOnlineStatus();
   const activeTool = useMemo(() => getActiveToolFromStack(navStack), [navStack]);
@@ -240,6 +246,26 @@ export default function App() {
       return () => mediaQuery.removeEventListener('change', applyTheme);
     }
   }, [themePreference]);
+
+  useEffect(() => {
+    let active = true;
+    fetch(BCV_API_URL)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (!active || !json) return;
+        const parsed = parseBcvApiResponse(json);
+        if (parsed && parsed > 0) {
+          setBcvRate(parsed);
+          saveCachedBcvRate(parsed);
+        }
+      })
+      .catch(() => {
+        // Keep cached BCV rate when offline
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const greetingName = useMemo(() => getGreetingFirstName(userName), [userName]);
 
@@ -530,109 +556,25 @@ export default function App() {
     setIsSending(true);
 
     try {
-      const response = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messages: nextMessages
-            .filter((m) => !m.isError)
-            .slice(-16)
-            .map((m) => ({
-              role: m.role,
-              text: m.text,
-              attachment: m.attachment
-                ? { mimeType: m.attachment.mimeType, dataUrl: m.attachment.dataUrl }
-                : undefined,
-            })),
-          activeCustomerId,
-          userName: greetingName,
-          storeName: storeSettings.storeName,
-        }),
+      const data = await sendWopyChatDirect({
+        messages: nextMessages
+          .filter((m) => !m.isError)
+          .slice(-16)
+          .map((m) => ({
+            role: m.role,
+            text: m.text,
+            attachment: m.attachment
+              ? { mimeType: m.attachment.mimeType, dataUrl: m.attachment.dataUrl }
+              : undefined,
+          })),
+        activeCustomerId,
+        userName: greetingName,
+        storeName: storeSettings.storeName,
+        bcvRate,
+        onStatus: (nextStatus) => setLoadingStatus(nextStatus),
       });
 
-      type ChatApiResponsePayload = {
-        reply?: string;
-        actions?: ChatAction[];
-        mutated?: boolean;
-        snapshot?: {
-          categories: Array<{ name: string }>;
-          products: ProductItem[];
-          customers: Customer[];
-          debts: DebtItem[];
-        };
-        activeCustomerId?: string | null;
-        error?: string;
-      };
-
-      const contentType = response.headers.get('content-type') || '';
-      let data: ChatApiResponsePayload | null = null;
-
-      if (contentType.includes('application/x-ndjson') && response.body) {
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-
-          const lines = buffer.split('\n');
-          buffer = lines.pop() ?? '';
-
-          for (const rawLine of lines) {
-            const line = rawLine.trim();
-            if (!line) continue;
-            const evt = JSON.parse(line) as {
-              type?: string;
-              phase?: ChatLoadingPhase;
-              label?: string;
-              error?: string;
-            } & ChatApiResponsePayload;
-
-            if (evt.type === 'status' && evt.label) {
-              setLoadingStatus({
-                phase: evt.phase ?? 'analyzing',
-                label: evt.label,
-              });
-            } else if (evt.type === 'error') {
-              throw new Error(
-                evt.error || 'No se pudo procesar tu mensaje en este momento.'
-              );
-            } else if (evt.type === 'result') {
-              data = evt;
-            }
-          }
-        }
-
-        const trailing = buffer.trim();
-        if (trailing) {
-          const evt = JSON.parse(trailing) as {
-            type?: string;
-            error?: string;
-          } & ChatApiResponsePayload;
-          if (evt.type === 'error') {
-            throw new Error(
-              evt.error || 'No se pudo procesar tu mensaje en este momento.'
-            );
-          }
-          if (evt.type === 'result') {
-            data = evt;
-          }
-        }
-      } else {
-        data = (await response.json()) as ChatApiResponsePayload;
-      }
-
-      if (!response.ok || !data) {
-        throw new Error(
-          data?.error || 'No se pudo procesar tu mensaje en este momento.'
-        );
-      }
-
-      if (data.snapshot) {
-        applyWorkspaceSnapshot(data.snapshot);
-      } else if (data.actions && data.actions.length > 0) {
+      if (data.actions && data.actions.length > 0) {
         const actionCustomers = data.actions
           .map((a) => a.customer)
           .filter((c): c is Customer => Boolean(c));
@@ -648,7 +590,7 @@ export default function App() {
         }
       }
 
-      if (data.mutated && !data.snapshot) {
+      if (data.mutated) {
         void refreshWorkspace();
       }
 
@@ -667,9 +609,9 @@ export default function App() {
       setMessages((prev) => [...prev, assistantMessage]);
     } catch (err: unknown) {
       const errorText =
-        err instanceof Error
+        err instanceof Error && err.message.trim().length > 0
           ? err.message
-          : 'Ocurrió un error al conectar con Wopy.';
+          : mapGeminiClientError(err, { isOnline }).message;
       const errorMessage: ChatMessage = {
         id: `msg_e_${Date.now().toString(36)}`,
         role: 'assistant',
@@ -825,6 +767,27 @@ export default function App() {
     [refreshWorkspace]
   );
 
+  const handleApplyBulkPrice = useCallback(
+    async (updates: Array<{ productId: string; newPriceUsd: number }>) => {
+      if (!isOnline) {
+        throw new Error(
+          'Sin conexión a internet. Conéctate para aplicar los precios en Supabase.'
+        );
+      }
+      try {
+        await applyBulkInventoryPriceUpdateInSupabase(supabase, updates);
+        await refreshWorkspace();
+      } catch (err: unknown) {
+        throw new Error(
+          err instanceof Error && err.message.trim().length > 0
+            ? err.message
+            : 'No se pudieron aplicar los cambios de precio.'
+        );
+      }
+    },
+    [isOnline, refreshWorkspace]
+  );
+
   const handleSelectCustomerById = (customerId: string) => {
     const found = customers.find((c) => c.id === customerId);
     if (found) {
@@ -867,6 +830,8 @@ export default function App() {
               }
             }}
             onOpenLibreta={() => pushRoute('tool:libreta')}
+            onOpenInventory={() => pushRoute('tool:inventario')}
+            onApplyBulkPrice={handleApplyBulkPrice}
           />
 
           <ChatInputBar
