@@ -75,7 +75,10 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
           if (msg.role === 'user') {
             return (
               <div key={msg.id} className="flex justify-end">
-                <div className="max-w-[82%] rounded-[20px] border border-[#1C1C1C] bg-white px-4 py-2.5 text-[15.5px] leading-[1.45] text-[#18181B] shadow-2xs dark:border-white/20 dark:bg-white/10 dark:text-[#F4F4F5] sm:max-w-[75%]">
+                <div
+                  data-testid="user-message-bubble"
+                  className="max-w-[82%] rounded-2xl border-none bg-white px-4 py-2.5 text-[15.5px] leading-[1.45] text-[#18181B] shadow-sm dark:bg-[#19191F] dark:text-[#F4F4F5] sm:max-w-[75%]"
+                >
                   {msg.attachment && (
                     <div className="mb-2 overflow-hidden rounded-xl border border-black/5">
                       <img
