@@ -12,6 +12,7 @@ import {
   formatVesAmount,
   getCustomerReputation,
   getInventoryCatalog,
+  parseEditablePriceInput,
 } from '../utils/debtLogic';
 import { resolveCategoryIconKind } from '../utils/inventoryLogic';
 import { CategoryIcon } from './CategoryIcon';
@@ -22,6 +23,7 @@ interface ArticleDraftRow {
   name: string;
   selectedName: string | null;
   priceUsd?: number;
+  priceInput: string;
   quantity: string;
 }
 
@@ -48,6 +50,7 @@ function createEmptyRow(index: number): ArticleDraftRow {
     name: '',
     selectedName: null,
     priceUsd: undefined,
+    priceInput: '',
     quantity: '1',
   };
 }
@@ -112,6 +115,12 @@ export const RegisterDebtSheet: React.FC<RegisterDebtSheetProps> = ({
                 name: item.name,
                 selectedName: item.name,
                 priceUsd: item.priceUsd,
+                priceInput:
+                  typeof item.priceUsd === 'number' &&
+                  Number.isFinite(item.priceUsd) &&
+                  item.priceUsd > 0
+                    ? String(item.priceUsd)
+                    : '',
                 quantity: String(Math.max(1, item.quantity || 1)),
               }))
             : [createEmptyRow(0)];
@@ -244,7 +253,6 @@ export const RegisterDebtSheet: React.FC<RegisterDebtSheetProps> = ({
               productId: undefined,
               name: value,
               selectedName: null,
-              priceUsd: undefined,
             }
           : row
       )
@@ -264,6 +272,10 @@ export const RegisterDebtSheet: React.FC<RegisterDebtSheetProps> = ({
             name: item.name,
             selectedName: item.name,
             priceUsd: item.priceUsd,
+            priceInput:
+              Number.isFinite(item.priceUsd) && item.priceUsd > 0
+                ? String(item.priceUsd)
+                : '',
           }
         : row
     );
@@ -281,6 +293,22 @@ export const RegisterDebtSheet: React.FC<RegisterDebtSheetProps> = ({
             name: '',
             selectedName: null,
             priceUsd: undefined,
+            priceInput: '',
+          }
+        : row
+    );
+    setArticleRows(nextRows);
+    syncAmountFromRows(nextRows);
+  };
+
+  const handleUpdateArticlePrice = (rowId: string, priceValue: string) => {
+    const parsedPrice = parseEditablePriceInput(priceValue);
+    const nextRows = articleRows.map((row) =>
+      row.id === rowId
+        ? {
+            ...row,
+            priceInput: priceValue,
+            priceUsd: parsedPrice,
           }
         : row
     );
@@ -302,8 +330,10 @@ export const RegisterDebtSheet: React.FC<RegisterDebtSheetProps> = ({
     );
     setArticleRows(nextRows);
 
-    const targetRow = nextRows.find((r) => r.id === rowId);
-    if (targetRow?.priceUsd && (clampOnBlur || Number(normalizedQty) >= 1)) {
+    const hasAnyPrice = nextRows.some(
+      (r) => typeof r.priceUsd === 'number' && r.priceUsd > 0
+    );
+    if (hasAnyPrice && (clampOnBlur || Number(normalizedQty) >= 1)) {
       syncAmountFromRows(nextRows);
     }
   };
@@ -339,7 +369,7 @@ export const RegisterDebtSheet: React.FC<RegisterDebtSheetProps> = ({
         productId: row.productId,
         name: (row.selectedName ?? row.name).trim(),
         quantity: Math.max(1, Math.round(Number(row.quantity) || 1)),
-        priceUsd: row.priceUsd,
+        priceUsd: row.priceUsd ?? parseEditablePriceInput(row.priceInput),
       }))
       .filter((item) => item.name.length > 0);
 
@@ -655,13 +685,46 @@ export const RegisterDebtSheet: React.FC<RegisterDebtSheetProps> = ({
                           )}
                         </div>
 
+                        <div className="w-[82px] shrink-0">
+                          {index === 0 && (
+                            <label
+                              htmlFor={`debt-article-price-${index}`}
+                              className="mb-1.5 block text-center text-[13.5px] font-medium text-[#18181B] dark:text-[#F4F4F5]"
+                            >
+                              Precio
+                            </label>
+                          )}
+                          <div className="relative flex h-[48px] items-center rounded-2xl border border-[#71717A]/70 bg-white transition-all focus-within:border-[#1C1C1C]/80 focus-within:ring-4 focus-within:ring-[#EAE7F2] dark:border-white/40 dark:bg-white/5 dark:focus-within:border-white/60 dark:focus-within:ring-white/12">
+                            <span className="pointer-events-none pl-2.5 text-[13.5px] font-medium text-[#71717A] dark:text-[#A1A1AA]">
+                              $
+                            </span>
+                            <input
+                              id={`debt-article-price-${index}`}
+                              data-testid={`debt-article-price-${index}`}
+                              type="number"
+                              min="0"
+                              step="any"
+                              inputMode="decimal"
+                              value={row.priceInput}
+                              onChange={(e) =>
+                                handleUpdateArticlePrice(row.id, e.target.value)
+                              }
+                              placeholder="0"
+                              aria-label={
+                                index === 0 ? undefined : `Precio artículo ${index + 1}`
+                              }
+                              className="h-full w-full min-w-0 appearance-none bg-transparent pl-1 pr-2 text-right text-[15px] font-medium text-[#18181B] tabular-nums placeholder:text-[#9A96A3] focus:outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none dark:text-[#F4F4F5]"
+                            />
+                          </div>
+                        </div>
+
                         <div className="w-14 shrink-0">
                           {index === 0 && (
                             <label
                               htmlFor={`debt-article-qty-${index}`}
                               className="mb-1.5 block text-center text-[13.5px] font-medium text-[#18181B] dark:text-[#F4F4F5]"
                             >
-                              Total
+                              Cant.
                             </label>
                           )}
                           <input
@@ -678,7 +741,7 @@ export const RegisterDebtSheet: React.FC<RegisterDebtSheetProps> = ({
                               handleUpdateArticleQuantity(row.id, e.target.value, true)
                             }
                             aria-label={
-                              index === 0 ? undefined : `Total artículo ${index + 1}`
+                              index === 0 ? undefined : `Cantidad artículo ${index + 1}`
                             }
                             className="h-[48px] w-14 appearance-none rounded-2xl border border-[#71717A]/70 bg-white px-1 text-center text-[15px] font-medium text-[#18181B] tabular-nums transition-all focus:border-[#1C1C1C]/80 focus:ring-4 focus:ring-[#EAE7F2] focus:outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none dark:border-white/40 dark:bg-white/5 dark:text-[#F4F4F5] dark:focus:border-white/60 dark:focus:ring-white/12"
                           />

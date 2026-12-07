@@ -3,6 +3,7 @@ import {
   Book,
   BookOpen,
   Box,
+  ListChecks,
   Megaphone,
   MessageSquareText,
   Radio,
@@ -91,6 +92,8 @@ export const ToolIcon: React.FC<{ toolId: ToolId; className?: string }> = ({
       return <Users className={className} strokeWidth={1.8} />;
     case 'inventario':
       return <Box className={className} strokeWidth={1.8} />;
+    case 'notas':
+      return <ListChecks className={className} strokeWidth={1.8} />;
     case 'tienda':
       return <Store className={className} strokeWidth={1.8} />;
     case 'agentes':

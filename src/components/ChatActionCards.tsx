@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Copy,
+  ListChecks,
   Loader2,
   MessageSquare,
   Package,
@@ -26,6 +27,7 @@ import type {
   ChatDebtorsRankingPayload,
   ChatHistoryCardPayload,
   ChatInventoryStockPayload,
+  ChatNoteItemsAddedPayload,
   ChatPendingDebtEntry,
   ChatSaleCompletedPayload,
 } from '../types/wopy';
@@ -1000,5 +1002,58 @@ export const ChatCriticalStockAlertCard: React.FC<
         </>
       )}
     </div>
+  );
+};
+
+interface ChatNoteItemsAddedCardProps {
+  payload: ChatNoteItemsAddedPayload;
+  onOpenNotas: () => void;
+}
+
+export const ChatNoteItemsAddedCard: React.FC<ChatNoteItemsAddedCardProps> = ({
+  payload,
+  onOpenNotas,
+}) => {
+  return (
+    <button
+      type="button"
+      onClick={onOpenNotas}
+      aria-label={`Abrir Notas: ${payload.groupTitle}`}
+      data-testid="chat-note-items-added-card"
+      className={`group ${CHAT_CARD_SURFACE_CLASS} transition-colors hover:bg-[#FAFAFB] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-[#7C5CFC] dark:hover:bg-white/6`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#52525B] dark:text-[#A1A1AA]">
+          <ListChecks className="h-3.5 w-3.5" strokeWidth={1.9} />
+          <span>{payload.createdGroup ? 'Nueva lista en Notas' : 'Notas actualizadas'}</span>
+        </span>
+        <ArrowUpRight
+          className="h-4 w-4 text-[#18181B] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 dark:text-[#F4F4F5]"
+          strokeWidth={2}
+          aria-hidden="true"
+        />
+      </div>
+
+      <div className="mt-2 flex items-center justify-between gap-2">
+        <span className="truncate text-[17px] font-semibold tracking-tight text-[#18181B] dark:text-[#F4F4F5]">
+          {payload.groupTitle}
+        </span>
+        <span className="shrink-0 rounded-full bg-[#F4F4F5] px-2.5 py-0.5 text-[11.5px] font-semibold text-[#52525B] tabular-nums dark:bg-white/10 dark:text-[#D4D4D8]">
+          {payload.completedCount}/{payload.totalCount} listos
+        </span>
+      </div>
+
+      <ul className="mt-2.5 space-y-1.5 border-t border-zinc-200 pt-2.5 text-[13px] dark:border-white/10">
+        {payload.addedItems.map((item) => (
+          <li
+            key={item.id}
+            className="flex items-center gap-2 text-[#18181B] dark:text-[#E4E4E7]"
+          >
+            <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded border border-[#C4C0CE] dark:border-white/30" />
+            <span className="truncate">{item.text}</span>
+          </li>
+        ))}
+      </ul>
+    </button>
   );
 };

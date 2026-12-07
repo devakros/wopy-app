@@ -565,3 +565,168 @@ export function calculatePricedRowsTotal(
   return Math.round(sum * 100) / 100;
 }
 
+export function parseEditablePriceInput(raw: string): number | undefined {
+  const cleaned = raw.replace(',', '.').trim();
+  if (!cleaned) return undefined;
+  const num = Number(cleaned);
+  if (!Number.isFinite(num) || num < 0) return undefined;
+  return Math.round(num * 100) / 100;
+}
+
+export interface OperationPricingInputItem {
+  productId?: string;
+  name: string;
+  quantity: number;
+  explicitUnitPriceUsd?: number;
+  catalogPriceUsd?: number;
+}
+
+export interface ResolvedPricedItem {
+  productId?: string;
+  name: string;
+  quantity: number;
+  unitPriceUsd: number;
+  catalogPriceUsd?: number;
+  isCustomPrice: boolean;
+}
+
+export interface ResolveOperationPricingResult {
+  items: ResolvedPricedItem[];
+  totalUsd: number;
+}
+
+function roundUsd2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+export function resolveOperationPricing(params: {
+  items: OperationPricingInputItem[];
+  providedTotalUsd?: number;
+}): ResolveOperationPricingResult {
+  const providedTotal =
+    typeof params.providedTotalUsd === 'number' &&
+    Number.isFinite(params.providedTotalUsd) &&
+    params.providedTotalUsd > 0
+      ? roundUsd2(params.providedTotalUsd)
+      : 0;
+
+  let anyExplicit = false;
+  let allHaveUnitPrice = params.items.length > 0;
+  let catalogTotal = 0;
+
+  const working = params.items.map((item) => {
+    const qty = Math.max(1, Math.round(item.quantity || 1));
+    const hasExplicit =
+      typeof item.explicitUnitPriceUsd === 'number' &&
+      Number.isFinite(item.explicitUnitPriceUsd) &&
+      item.explicitUnitPriceUsd > 0;
+    const catalogPrice =
+      typeof item.catalogPriceUsd === 'number' &&
+      Number.isFinite(item.catalogPriceUsd) &&
+      item.catalogPriceUsd >= 0
+        ? roundUsd2(item.catalogPriceUsd)
+        : undefined;
+
+    if (hasExplicit) anyExplicit = true;
+    if (catalogPrice !== undefined) {
+      catalogTotal += catalogPrice * qty;
+    }
+
+    const unitPriceUsd = hasExplicit
+      ? roundUsd2(item.explicitUnitPriceUsd as number)
+      : catalogPrice ?? 0;
+
+    if (unitPriceUsd <= 0) {
+      allHaveUnitPrice = false;
+    }
+
+    const isCustomPrice =
+      hasExplicit &&
+      (catalogPrice === undefined || Math.abs(unitPriceUsd - catalogPrice) > 0.001);
+
+    return {
+      productId: item.productId,
+      name: item.name,
+      quantity: qty,
+      unitPriceUsd,
+      catalogPriceUsd: catalogPrice,
+      isCustomPrice,
+      hasExplicit,
+    };
+  });
+
+  catalogTotal = roundUsd2(catalogTotal);
+  const computedTotal = roundUsd2(
+    working.reduce((sum, row) => sum + row.unitPriceUsd * row.quantity, 0)
+  );
+
+  // If explicit per-item unit price(s) were given and cover all items,
+  // don't let an accidental catalog-matching providedTotal override the custom price.
+  if (anyExplicit && allHaveUnitPrice) {
+    const shouldPreferComputed =
+      providedTotal <= 0 ||
+      Math.abs(providedTotal - computedTotal) <= 0.01 ||
+      (catalogTotal > 0 && Math.abs(providedTotal - catalogTotal) <= 0.01);
+
+    if (shouldPreferComputed) {
+      return {
+        items: working.map(({ hasExplicit: _h, ...rest }) => rest),
+        totalUsd: computedTotal,
+      };
+    }
+  }
+
+  // Single item where the merchant specified a custom total amountUsd without explicit unitPriceUsd
+  if (working.length === 1 && !working[0].hasExplicit && providedTotal > 0) {
+    const single = working[0];
+    const unit = roundUsd2(providedTotal / single.quantity);
+    const isCustom =
+      single.catalogPriceUsd === undefined ||
+      Math.abs(unit - single.catalogPriceUsd) > 0.001;
+    return {
+      items: [
+        {
+          productId: single.productId,
+          name: single.name,
+          quantity: single.quantity,
+          unitPriceUsd: unit,
+          catalogPriceUsd: single.catalogPriceUsd,
+          isCustomPrice: isCustom,
+        },
+      ],
+      totalUsd: providedTotal,
+    };
+  }
+
+  // Multiple items without explicit unitPriceUsd, or explicit providedTotal overrides catalog sum
+  if (providedTotal > 0) {
+    if (computedTotal > 0 && Math.abs(providedTotal - computedTotal) > 0.01 && !anyExplicit) {
+      const ratio = providedTotal / computedTotal;
+      const adjusted = working.map(({ hasExplicit: _h, ...rest }) => {
+        const scaled = roundUsd2(rest.unitPriceUsd * ratio);
+        return {
+          ...rest,
+          unitPriceUsd: scaled,
+          isCustomPrice:
+            rest.catalogPriceUsd === undefined ||
+            Math.abs(scaled - rest.catalogPriceUsd) > 0.001,
+        };
+      });
+      return {
+        items: adjusted,
+        totalUsd: providedTotal,
+      };
+    }
+
+    return {
+      items: working.map(({ hasExplicit: _h, ...rest }) => rest),
+      totalUsd: providedTotal,
+    };
+  }
+
+  return {
+    items: working.map(({ hasExplicit: _h, ...rest }) => rest),
+    totalUsd: computedTotal,
+  };
+}
+

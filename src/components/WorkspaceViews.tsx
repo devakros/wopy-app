@@ -39,6 +39,7 @@ const TOOL_TITLES: Record<Exclude<ToolId, 'chat'>, string> = {
   libreta: 'Libreta',
   clientes: 'Clientes',
   inventario: 'Inventario',
+  notas: 'Notas',
   tienda: 'Tienda',
   agentes: 'Agentes',
   conocimiento: 'Conocimiento',

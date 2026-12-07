@@ -2,11 +2,13 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
   CategoryItem,
   ChatSaleCompletedItem,
+  ChecklistNoteItem,
   Customer,
   CustomerGender,
   CustomerStatus,
   CustomerTrustLevel,
   DebtItem,
+  NoteGroup,
   ProductItem,
 } from '../types/wopy';
 import {
@@ -18,8 +20,14 @@ import {
   type CreateDebtInput,
   computeDebtStatusFromDate,
   normalizeSearchText,
+  resolveOperationPricing,
 } from '../utils/debtLogic';
 import { type CreateProductInput } from '../utils/inventoryLogic';
+import {
+  findNoteGroupByTitle,
+  normalizeGroupTitle,
+  normalizeItemTextList,
+} from '../utils/notesLogic';
 import {
   type ReliabilityScoreResult,
   calculateReliabilityScore,
@@ -32,7 +40,10 @@ import {
   type SupabaseClientRow,
   type SupabaseDebtRow,
   type SupabaseInventoryRow,
+  type SupabaseNoteGroupRow,
+  type SupabaseNoteItemRow,
   type WorkspaceSnapshot,
+  assembleNoteGroups,
   assembleWorkspaceSnapshot,
   computeInventoryDbStatus,
   detectSupabaseCategoryIconKey,
@@ -44,38 +55,51 @@ import {
 export async function fetchWorkspaceSnapshot(
   client: SupabaseClient
 ): Promise<WorkspaceSnapshot> {
-  const [catRes, invRes, cliRes, actRes, debtRes] = await Promise.all([
-    client
-      .from('categories')
-      .select('id, name, icon_key, created_at')
-      .order('name', { ascending: true }),
-    client
-      .from('inventory')
-      .select(
-        'id, name, category_id, price, size, stock, status, image_url, created_at, categories(id, name, icon_key, created_at)'
-      )
-      .order('created_at', { ascending: false }),
-    client
-      .from('clients')
-      .select('id, name, phone, status, confidence, gender, notes, created_at')
-      .order('created_at', { ascending: false }),
-    client
-      .from('client_activity_log')
-      .select('id, client_id, action_type, description, amount, created_at')
-      .order('created_at', { ascending: false }),
-    client
-      .from('debts')
-      .select(
-        'id, client_id, total_amount, due_date, status, created_at, clients(id, name, phone, status), debt_items(id, debt_id, product_id, quantity, price_at_moment, inventory(id, name, price, category_id, categories(id, name, icon_key)))'
-      )
-      .order('created_at', { ascending: false }),
-  ]);
+  const [catRes, invRes, cliRes, actRes, debtRes, noteGrpRes, noteItemRes] =
+    await Promise.all([
+      client
+        .from('categories')
+        .select('id, name, icon_key, created_at')
+        .order('name', { ascending: true }),
+      client
+        .from('inventory')
+        .select(
+          'id, name, category_id, price, size, stock, status, image_url, created_at, categories(id, name, icon_key, created_at)'
+        )
+        .order('created_at', { ascending: false }),
+      client
+        .from('clients')
+        .select('id, name, phone, status, confidence, gender, notes, created_at')
+        .order('created_at', { ascending: false }),
+      client
+        .from('client_activity_log')
+        .select('id, client_id, action_type, description, amount, created_at')
+        .order('created_at', { ascending: false }),
+      client
+        .from('debts')
+        .select(
+          'id, client_id, total_amount, due_date, status, created_at, clients(id, name, phone, status), debt_items(id, debt_id, product_id, quantity, price_at_moment, inventory(id, name, price, category_id, categories(id, name, icon_key)))'
+        )
+        .order('created_at', { ascending: false }),
+      client
+        .from('note_groups')
+        .select('id, title, position, created_at')
+        .order('position', { ascending: true })
+        .order('created_at', { ascending: true }),
+      client
+        .from('note_items')
+        .select('id, group_id, text, is_completed, position, created_at')
+        .order('position', { ascending: true })
+        .order('created_at', { ascending: true }),
+    ]);
 
   if (catRes.error) throw catRes.error;
   if (invRes.error) throw invRes.error;
   if (cliRes.error) throw cliRes.error;
   if (actRes.error) throw actRes.error;
   if (debtRes.error) throw debtRes.error;
+  if (noteGrpRes.error) throw noteGrpRes.error;
+  if (noteItemRes.error) throw noteItemRes.error;
 
   return assembleWorkspaceSnapshot({
     categories: (catRes.data ?? []) as unknown as SupabaseCategoryRow[],
@@ -83,6 +107,8 @@ export async function fetchWorkspaceSnapshot(
     clientRows: (cliRes.data ?? []) as unknown as SupabaseClientRow[],
     activityRows: (actRes.data ?? []) as unknown as SupabaseActivityRow[],
     debtRows: (debtRes.data ?? []) as unknown as SupabaseDebtRow[],
+    noteGroupRows: (noteGrpRes.data ?? []) as unknown as SupabaseNoteGroupRow[],
+    noteItemRows: (noteItemRes.data ?? []) as unknown as SupabaseNoteItemRow[],
   });
 }
 
@@ -91,40 +117,54 @@ export interface ChatContextSnapshot {
   products: ProductItem[];
   debts: DebtItem[];
   activityRows: SupabaseActivityRow[];
+  noteGroups: NoteGroup[];
 }
 
 export async function fetchChatContextSnapshot(
   client: SupabaseClient
 ): Promise<ChatContextSnapshot> {
-  const [invRes, cliRes, debtRes, actRes] = await Promise.all([
-    client
-      .from('inventory')
-      .select('id, name, price, size, stock, status, categories(name)')
-      .order('created_at', { ascending: false }),
-    client
-      .from('clients')
-      .select('id, name, phone, status, confidence, gender, notes, created_at')
-      .order('created_at', { ascending: false }),
-    client
-      .from('debts')
-      .select(
-        'id, client_id, total_amount, due_date, status, created_at, clients(id, name), debt_items(id, quantity, price_at_moment, inventory(name))'
-      )
-      .neq('status', 'pagada')
-      .neq('status', 'archivada')
-      .gt('total_amount', 0)
-      .order('created_at', { ascending: false }),
-    client
-      .from('client_activity_log')
-      .select('id, client_id, action_type, description, amount, created_at')
-      .order('created_at', { ascending: false })
-      .limit(200),
-  ]);
+  const [invRes, cliRes, debtRes, actRes, noteGrpRes, noteItemRes] =
+    await Promise.all([
+      client
+        .from('inventory')
+        .select('id, name, price, size, stock, status, categories(name)')
+        .order('created_at', { ascending: false }),
+      client
+        .from('clients')
+        .select('id, name, phone, status, confidence, gender, notes, created_at')
+        .order('created_at', { ascending: false }),
+      client
+        .from('debts')
+        .select(
+          'id, client_id, total_amount, due_date, status, created_at, clients(id, name), debt_items(id, quantity, price_at_moment, inventory(name))'
+        )
+        .neq('status', 'pagada')
+        .neq('status', 'archivada')
+        .gt('total_amount', 0)
+        .order('created_at', { ascending: false }),
+      client
+        .from('client_activity_log')
+        .select('id, client_id, action_type, description, amount, created_at')
+        .order('created_at', { ascending: false })
+        .limit(200),
+      client
+        .from('note_groups')
+        .select('id, title, position, created_at')
+        .order('position', { ascending: true })
+        .order('created_at', { ascending: true }),
+      client
+        .from('note_items')
+        .select('id, group_id, text, is_completed, position, created_at')
+        .order('position', { ascending: true })
+        .order('created_at', { ascending: true }),
+    ]);
 
   if (invRes.error) throw invRes.error;
   if (cliRes.error) throw cliRes.error;
   if (debtRes.error) throw debtRes.error;
   if (actRes.error) throw actRes.error;
+  if (noteGrpRes.error) throw noteGrpRes.error;
+  if (noteItemRes.error) throw noteItemRes.error;
 
   const activityRows = (actRes.data ?? []) as unknown as SupabaseActivityRow[];
 
@@ -134,6 +174,8 @@ export async function fetchChatContextSnapshot(
     clientRows: (cliRes.data ?? []) as unknown as SupabaseClientRow[],
     activityRows,
     debtRows: (debtRes.data ?? []) as unknown as SupabaseDebtRow[],
+    noteGroupRows: (noteGrpRes.data ?? []) as unknown as SupabaseNoteGroupRow[],
+    noteItemRows: (noteItemRes.data ?? []) as unknown as SupabaseNoteItemRow[],
   });
 
   return {
@@ -141,6 +183,7 @@ export async function fetchChatContextSnapshot(
     products: snap.products,
     debts: snap.debts,
     activityRows,
+    noteGroups: snap.noteGroups,
   };
 }
 
@@ -530,36 +573,55 @@ export async function registerDebtInSupabase(
     price_at_moment: number;
   }> = [];
 
-  for (const item of cleanedItems) {
-    const matched =
-      (item.productId
-        ? inventoryList.find((inv) => inv.id === item.productId)
-        : undefined) ??
-      inventoryList.find(
-        (inv) => normalizeSearchText(inv.name) === normalizeSearchText(item.name)
-      ) ??
-      inventoryList.find((inv) =>
-        normalizeSearchText(inv.name).includes(normalizeSearchText(item.name))
-      );
+  const resolvedPricing = resolveOperationPricing({
+    items: cleanedItems.map((item) => {
+      const matched =
+        (item.productId
+          ? inventoryList.find((inv) => inv.id === item.productId)
+          : undefined) ??
+        inventoryList.find(
+          (inv) => normalizeSearchText(inv.name) === normalizeSearchText(item.name)
+        ) ??
+        inventoryList.find((inv) =>
+          normalizeSearchText(inv.name).includes(normalizeSearchText(item.name))
+        );
 
+      const catalogPrice =
+        matched?.price !== undefined && matched.price !== null
+          ? Number(matched.price)
+          : undefined;
+
+      return {
+        productId: matched?.id,
+        name: item.name,
+        quantity: item.quantity,
+        explicitUnitPriceUsd: item.priceUsd,
+        catalogPriceUsd:
+          catalogPrice !== undefined && Number.isFinite(catalogPrice)
+            ? catalogPrice
+            : undefined,
+      };
+    }),
+    providedTotalUsd: amountUsd,
+  });
+
+  for (const pricedItem of resolvedPricing.items) {
     const unitPrice =
-      typeof item.priceUsd === 'number' && Number.isFinite(item.priceUsd)
-        ? item.priceUsd
-        : matched?.price !== undefined && matched.price !== null
-          ? Number(matched.price) || amountUsd
-          : Math.round((amountUsd / Math.max(1, item.quantity)) * 100) / 100;
+      pricedItem.unitPriceUsd > 0
+        ? pricedItem.unitPriceUsd
+        : Math.round((amountUsd / Math.max(1, pricedItem.quantity)) * 100) / 100;
 
     debtItemsPayload.push({
       debt_id: debtId,
-      product_id: matched?.id ?? null,
-      quantity: item.quantity,
+      product_id: pricedItem.productId ?? null,
+      quantity: pricedItem.quantity,
       price_at_moment: unitPrice,
     });
 
-    if (matched) {
+    if (pricedItem.productId) {
       deductionsByProductId.set(
-        matched.id,
-        (deductionsByProductId.get(matched.id) ?? 0) + item.quantity
+        pricedItem.productId,
+        (deductionsByProductId.get(pricedItem.productId) ?? 0) + pricedItem.quantity
       );
     }
   }
@@ -568,9 +630,14 @@ export async function registerDebtInSupabase(
   const nextClientStatus =
     isOverdue || resolvedClient.status === 'en_mora' ? 'en_mora' : 'deudor';
   const itemSummary =
-    cleanedItems.length > 0
-      ? cleanedItems
-          .map((it) => (it.quantity > 1 ? `${it.name} (x${it.quantity})` : it.name))
+    resolvedPricing.items.length > 0
+      ? resolvedPricing.items
+          .map((it) => {
+            const base = it.quantity > 1 ? `${it.name} (x${it.quantity})` : it.name;
+            return it.isCustomPrice && it.unitPriceUsd > 0
+              ? `${base} ($${it.unitPriceUsd})`
+              : base;
+          })
           .join(', ')
       : 'Compra fiada';
 
@@ -1182,44 +1249,66 @@ export async function addMoreToDebtInSupabase(
     price_at_moment: number;
   }> = [];
 
-  for (const item of cleanedItems) {
-    const matched =
-      (item.productId
-        ? inventoryList.find((inv) => inv.id === item.productId)
-        : undefined) ??
-      inventoryList.find(
-        (inv) => normalizeSearchText(inv.name) === normalizeSearchText(item.name)
-      ) ??
-      inventoryList.find((inv) =>
-        normalizeSearchText(inv.name).includes(normalizeSearchText(item.name))
-      );
+  const resolvedPricing = resolveOperationPricing({
+    items: cleanedItems.map((item) => {
+      const matched =
+        (item.productId
+          ? inventoryList.find((inv) => inv.id === item.productId)
+          : undefined) ??
+        inventoryList.find(
+          (inv) => normalizeSearchText(inv.name) === normalizeSearchText(item.name)
+        ) ??
+        inventoryList.find((inv) =>
+          normalizeSearchText(inv.name).includes(normalizeSearchText(item.name))
+        );
+      const catalogPrice =
+        matched?.price !== undefined && matched.price !== null
+          ? Number(matched.price)
+          : undefined;
+      return {
+        productId: matched?.id,
+        name: item.name,
+        quantity: item.quantity,
+        explicitUnitPriceUsd: item.priceUsd,
+        catalogPriceUsd:
+          catalogPrice !== undefined && Number.isFinite(catalogPrice)
+            ? catalogPrice
+            : undefined,
+      };
+    }),
+    providedTotalUsd: addedAmount,
+  });
 
+  for (const pricedItem of resolvedPricing.items) {
     const unitPrice =
-      typeof item.priceUsd === 'number' && Number.isFinite(item.priceUsd)
-        ? item.priceUsd
-        : matched?.price !== undefined && matched.price !== null
-          ? Number(matched.price) || addedAmount
-          : Math.round((addedAmount / Math.max(1, item.quantity)) * 100) / 100;
+      pricedItem.unitPriceUsd > 0
+        ? pricedItem.unitPriceUsd
+        : Math.round((addedAmount / Math.max(1, pricedItem.quantity)) * 100) / 100;
 
     debtItemsPayload.push({
       debt_id: input.debtId,
-      product_id: matched?.id ?? null,
-      quantity: item.quantity,
+      product_id: pricedItem.productId ?? null,
+      quantity: pricedItem.quantity,
       price_at_moment: unitPrice,
     });
 
-    if (matched) {
+    if (pricedItem.productId) {
       deductionsByProductId.set(
-        matched.id,
-        (deductionsByProductId.get(matched.id) ?? 0) + item.quantity
+        pricedItem.productId,
+        (deductionsByProductId.get(pricedItem.productId) ?? 0) + pricedItem.quantity
       );
     }
   }
 
   const itemSummary =
-    cleanedItems.length > 0
-      ? cleanedItems
-          .map((it) => (it.quantity > 1 ? `${it.name} (x${it.quantity})` : it.name))
+    resolvedPricing.items.length > 0
+      ? resolvedPricing.items
+          .map((it) => {
+            const base = it.quantity > 1 ? `${it.name} (x${it.quantity})` : it.name;
+            return it.isCustomPrice && it.unitPriceUsd > 0
+              ? `${base} ($${it.unitPriceUsd})`
+              : base;
+          })
           .join(', ')
       : 'Saldo adicional';
 
@@ -1334,34 +1423,47 @@ export async function updateDebtInSupabase(
     }))
     .filter((item) => item.name.length > 0);
 
+  const resolvedPricing = resolveOperationPricing({
+    items: cleanedItems.map((item) => {
+      const matched =
+        (item.productId
+          ? inventoryList.find((inv) => inv.id === item.productId)
+          : undefined) ??
+        inventoryList.find(
+          (inv) => normalizeSearchText(inv.name) === normalizeSearchText(item.name)
+        );
+      const catalogPrice =
+        matched?.price !== undefined && matched.price !== null
+          ? Number(matched.price)
+          : undefined;
+      return {
+        productId: matched?.id,
+        name: item.name,
+        quantity: item.quantity,
+        explicitUnitPriceUsd: item.priceUsd,
+        catalogPriceUsd:
+          catalogPrice !== undefined && Number.isFinite(catalogPrice)
+            ? catalogPrice
+            : undefined,
+      };
+    }),
+    providedTotalUsd: nextAmount,
+  });
+
   const debtItemsPayload: Array<{
     debt_id: string;
     product_id: string | null;
     quantity: number;
     price_at_moment: number;
-  }> = cleanedItems.map((item) => {
-    const matched =
-      (item.productId
-        ? inventoryList.find((inv) => inv.id === item.productId)
-        : undefined) ??
-      inventoryList.find(
-        (inv) => normalizeSearchText(inv.name) === normalizeSearchText(item.name)
-      );
-
-    const unitPrice =
-      typeof item.priceUsd === 'number' && Number.isFinite(item.priceUsd)
-        ? item.priceUsd
-        : matched?.price !== undefined && matched.price !== null
-          ? Number(matched.price) || nextAmount
-          : Math.round((nextAmount / Math.max(1, item.quantity)) * 100) / 100;
-
-    return {
-      debt_id: input.debtId,
-      product_id: matched?.id ?? null,
-      quantity: item.quantity,
-      price_at_moment: unitPrice,
-    };
-  });
+  }> = resolvedPricing.items.map((pricedItem) => ({
+    debt_id: input.debtId,
+    product_id: pricedItem.productId ?? null,
+    quantity: pricedItem.quantity,
+    price_at_moment:
+      pricedItem.unitPriceUsd > 0
+        ? pricedItem.unitPriceUsd
+        : Math.round((nextAmount / Math.max(1, pricedItem.quantity)) * 100) / 100,
+  }));
 
   const { error: updErr } = await client
     .from('debts')
@@ -1587,10 +1689,7 @@ export async function registerCashSaleInSupabase(
     .filter((item) => item.name.length > 0);
 
   const deductionsByProductId = new Map<string, number>();
-  const resolvedItems: ChatSaleCompletedItem[] = [];
-  let computedTotal = 0;
-
-  for (const item of cleanedItems) {
+  const matchedEntries = cleanedItems.map((item) => {
     const matched =
       (item.productId
         ? inventoryList.find((inv) => inv.id === item.productId)
@@ -1605,36 +1704,13 @@ export async function registerCashSaleInSupabase(
         normalizeSearchText(item.name).includes(normalizeSearchText(inv.name))
       );
 
-    const unitPrice =
-      typeof item.unitPriceUsd === 'number' &&
-      Number.isFinite(item.unitPriceUsd) &&
-      item.unitPriceUsd > 0
-        ? Math.round(item.unitPriceUsd * 100) / 100
-        : matched?.price !== undefined && matched.price !== null
-          ? Math.max(0, Math.round((Number(matched.price) || 0) * 100) / 100)
-          : 0;
+    const catalogPrice =
+      matched?.price !== undefined && matched.price !== null
+        ? Math.max(0, Math.round((Number(matched.price) || 0) * 100) / 100)
+        : undefined;
 
-    const subtotalUsd = Math.round(unitPrice * item.quantity * 100) / 100;
-    computedTotal += subtotalUsd;
-
-    let remainingStock: number | undefined;
-    if (matched) {
-      const prevDeduction = deductionsByProductId.get(matched.id) ?? 0;
-      const nextTotalDeduction = prevDeduction + item.quantity;
-      deductionsByProductId.set(matched.id, nextTotalDeduction);
-      const currentStock = Math.max(0, Math.round(Number(matched.stock) || 0));
-      remainingStock = Math.max(0, currentStock - nextTotalDeduction);
-    }
-
-    resolvedItems.push({
-      productId: matched?.id,
-      name: matched?.name ?? item.name,
-      quantity: item.quantity,
-      unitPriceUsd: unitPrice,
-      subtotalUsd,
-      remainingStock,
-    });
-  }
+    return { item, matched, catalogPrice };
+  });
 
   const providedAmount =
     typeof input.amountUsd === 'number' &&
@@ -1643,10 +1719,18 @@ export async function registerCashSaleInSupabase(
       ? Math.round(input.amountUsd * 100) / 100
       : 0;
 
-  const finalTotalUsd =
-    providedAmount > 0
-      ? providedAmount
-      : Math.round(computedTotal * 100) / 100;
+  const resolvedPricing = resolveOperationPricing({
+    items: matchedEntries.map(({ item, matched, catalogPrice }) => ({
+      productId: matched?.id,
+      name: matched?.name ?? item.name,
+      quantity: item.quantity,
+      explicitUnitPriceUsd: item.unitPriceUsd,
+      catalogPriceUsd: catalogPrice,
+    })),
+    providedTotalUsd: providedAmount > 0 ? providedAmount : undefined,
+  });
+
+  const finalTotalUsd = resolvedPricing.totalUsd;
 
   if (finalTotalUsd <= 0) {
     throw new Error(
@@ -1654,15 +1738,28 @@ export async function registerCashSaleInSupabase(
     );
   }
 
-  if (resolvedItems.length === 1 && resolvedItems[0].unitPriceUsd === 0) {
-    const unit =
-      Math.round((finalTotalUsd / resolvedItems[0].quantity) * 100) / 100;
-    resolvedItems[0] = {
-      ...resolvedItems[0],
-      unitPriceUsd: unit,
-      subtotalUsd: finalTotalUsd,
-    };
-  }
+  const resolvedItems: ChatSaleCompletedItem[] = resolvedPricing.items.map(
+    (pricedItem, index) => {
+      const matched = matchedEntries[index]?.matched;
+      let remainingStock: number | undefined;
+      if (matched) {
+        const prevDeduction = deductionsByProductId.get(matched.id) ?? 0;
+        const nextTotalDeduction = prevDeduction + pricedItem.quantity;
+        deductionsByProductId.set(matched.id, nextTotalDeduction);
+        const currentStock = Math.max(0, Math.round(Number(matched.stock) || 0));
+        remainingStock = Math.max(0, currentStock - nextTotalDeduction);
+      }
+
+      return {
+        productId: matched?.id,
+        name: pricedItem.name,
+        quantity: pricedItem.quantity,
+        unitPriceUsd: pricedItem.unitPriceUsd,
+        subtotalUsd: Math.round(pricedItem.unitPriceUsd * pricedItem.quantity * 100) / 100,
+        remainingStock,
+      };
+    }
+  );
 
   let clientId = '';
   let customerName = cleanName;
@@ -1798,4 +1895,255 @@ export function formatCustomerQuickSummary(customers: Customer[]): string {
         `- ${c.name} (id: ${c.id}, whatsapp: ${c.whatsapp || 'pendiente'}, status: ${c.status || 'Nuevo cliente'}, confianza: ${c.trustLevel || 'Sin historial'}${c.notes ? `, notas: ${c.notes}` : ''})`
     )
     .join('\n');
+}
+
+export async function fetchNoteGroupsFromSupabase(
+  client: SupabaseClient
+): Promise<NoteGroup[]> {
+  const [grpRes, itemRes] = await Promise.all([
+    client
+      .from('note_groups')
+      .select('id, title, position, created_at')
+      .order('position', { ascending: true })
+      .order('created_at', { ascending: true }),
+    client
+      .from('note_items')
+      .select('id, group_id, text, is_completed, position, created_at')
+      .order('position', { ascending: true })
+      .order('created_at', { ascending: true }),
+  ]);
+
+  if (grpRes.error) throw grpRes.error;
+  if (itemRes.error) throw itemRes.error;
+
+  return assembleNoteGroups(
+    (grpRes.data ?? []) as unknown as SupabaseNoteGroupRow[],
+    (itemRes.data ?? []) as unknown as SupabaseNoteItemRow[]
+  );
+}
+
+export async function createNoteGroupInSupabase(
+  client: SupabaseClient,
+  input: { title: string; position?: number }
+): Promise<NoteGroup> {
+  const cleanTitle = normalizeGroupTitle(input.title);
+  if (!cleanTitle) {
+    throw new Error('El nombre de la lista es obligatorio.');
+  }
+
+  let nextPosition = input.position;
+  if (typeof nextPosition !== 'number') {
+    const { data: existing, error: listErr } = await client
+      .from('note_groups')
+      .select('position');
+    if (listErr) throw listErr;
+    const maxPos = (existing ?? []).reduce((max, row) => {
+      const pos = typeof row.position === 'number' ? row.position : 0;
+      return Math.max(max, pos);
+    }, -1);
+    nextPosition = maxPos + 1;
+  }
+
+  const { data, error } = await client
+    .from('note_groups')
+    .insert({
+      title: cleanTitle,
+      position: nextPosition,
+    })
+    .select('id, title, position, created_at')
+    .single();
+
+  if (error) throw error;
+  const row = data as SupabaseNoteGroupRow;
+  return {
+    id: row.id,
+    title: row.title,
+    position: typeof row.position === 'number' ? row.position : nextPosition,
+    createdAt: row.created_at || new Date().toISOString(),
+    items: [],
+  };
+}
+
+export async function renameNoteGroupInSupabase(
+  client: SupabaseClient,
+  groupId: string,
+  title: string
+): Promise<void> {
+  const cleanTitle = normalizeGroupTitle(title);
+  if (!cleanTitle) {
+    throw new Error('El nombre de la lista no puede estar vacío.');
+  }
+  const { error } = await client
+    .from('note_groups')
+    .update({ title: cleanTitle })
+    .eq('id', groupId);
+  if (error) throw error;
+}
+
+export async function deleteNoteGroupInSupabase(
+  client: SupabaseClient,
+  groupId: string
+): Promise<void> {
+  const { error: itemsErr } = await client
+    .from('note_items')
+    .delete()
+    .eq('group_id', groupId);
+  if (itemsErr) throw itemsErr;
+
+  const { error: grpErr } = await client
+    .from('note_groups')
+    .delete()
+    .eq('id', groupId);
+  if (grpErr) throw grpErr;
+}
+
+export async function createNoteItemInSupabase(
+  client: SupabaseClient,
+  input: { groupId: string; text: string; position?: number }
+): Promise<ChecklistNoteItem> {
+  const cleanText = input.text.trim().replace(/\s+/g, ' ');
+  if (!cleanText) {
+    throw new Error('El texto del artículo es obligatorio.');
+  }
+
+  let nextPosition = input.position;
+  if (typeof nextPosition !== 'number') {
+    const { data: existing, error: listErr } = await client
+      .from('note_items')
+      .select('position')
+      .eq('group_id', input.groupId);
+    if (listErr) throw listErr;
+    const maxPos = (existing ?? []).reduce((max, row) => {
+      const pos = typeof row.position === 'number' ? row.position : 0;
+      return Math.max(max, pos);
+    }, -1);
+    nextPosition = maxPos + 1;
+  }
+
+  const { data, error } = await client
+    .from('note_items')
+    .insert({
+      group_id: input.groupId,
+      text: cleanText,
+      is_completed: false,
+      position: nextPosition,
+    })
+    .select('id, group_id, text, is_completed, position, created_at')
+    .single();
+
+  if (error) throw error;
+  const row = data as SupabaseNoteItemRow;
+  return {
+    id: row.id,
+    groupId: row.group_id,
+    text: row.text,
+    isCompleted: Boolean(row.is_completed),
+    position: typeof row.position === 'number' ? row.position : nextPosition,
+    createdAt: row.created_at || new Date().toISOString(),
+  };
+}
+
+export async function toggleNoteItemInSupabase(
+  client: SupabaseClient,
+  itemId: string,
+  isCompleted: boolean
+): Promise<void> {
+  const { error } = await client
+    .from('note_items')
+    .update({ is_completed: isCompleted })
+    .eq('id', itemId);
+  if (error) throw error;
+}
+
+export async function deleteNoteItemInSupabase(
+  client: SupabaseClient,
+  itemId: string
+): Promise<void> {
+  const { error } = await client
+    .from('note_items')
+    .delete()
+    .eq('id', itemId);
+  if (error) throw error;
+}
+
+export async function clearCompletedNoteItemsInSupabase(
+  client: SupabaseClient,
+  groupId: string
+): Promise<void> {
+  const { error } = await client
+    .from('note_items')
+    .delete()
+    .eq('group_id', groupId)
+    .eq('is_completed', true);
+  if (error) throw error;
+}
+
+export async function addItemsToNamedGroupInSupabase(
+  client: SupabaseClient,
+  input: { groupTitle: string; items: string[] }
+): Promise<{
+  group: NoteGroup;
+  createdGroup: boolean;
+  insertedItems: ChecklistNoteItem[];
+}> {
+  const cleanTitle = normalizeGroupTitle(input.groupTitle) || 'General';
+  const cleanItems = normalizeItemTextList(input.items);
+  if (cleanItems.length === 0) {
+    throw new Error('Debes indicar al menos un artículo para anotar.');
+  }
+
+  const existingGroups = await fetchNoteGroupsFromSupabase(client);
+  let targetGroup = findNoteGroupByTitle(existingGroups, cleanTitle);
+  let createdGroup = false;
+
+  if (!targetGroup) {
+    targetGroup = await createNoteGroupInSupabase(client, {
+      title: cleanTitle,
+      position:
+        existingGroups.reduce((m, g) => Math.max(m, g.position), -1) + 1,
+    });
+    createdGroup = true;
+  }
+
+  const startPosition =
+    targetGroup.items.reduce((m, it) => Math.max(m, it.position), -1) + 1;
+
+  const rowsToInsert = cleanItems.map((text, idx) => ({
+    group_id: targetGroup!.id,
+    text,
+    is_completed: false,
+    position: startPosition + idx,
+  }));
+
+  const { data: insertedRows, error: insErr } = await client
+    .from('note_items')
+    .insert(rowsToInsert)
+    .select('id, group_id, text, is_completed, position, created_at');
+
+  if (insErr) throw insErr;
+
+  const insertedItems: ChecklistNoteItem[] = (
+    (insertedRows ?? []) as SupabaseNoteItemRow[]
+  ).map((row, idx) => ({
+    id: row.id,
+    groupId: row.group_id,
+    text: row.text,
+    isCompleted: Boolean(row.is_completed),
+    position:
+      typeof row.position === 'number' ? row.position : startPosition + idx,
+    createdAt: row.created_at || new Date().toISOString(),
+  }));
+
+  const refreshedGroups = await fetchNoteGroupsFromSupabase(client);
+  const updatedGroup =
+    refreshedGroups.find((g) => g.id === targetGroup!.id) ?? {
+      ...targetGroup,
+      items: [...targetGroup.items, ...insertedItems],
+    };
+
+  return {
+    group: updatedGroup,
+    createdGroup,
+    insertedItems,
+  };
 }

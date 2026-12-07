@@ -26,6 +26,8 @@ import {
   getCustomerReputation,
   getInventoryCatalog,
   parseBcvApiResponse,
+  parseEditablePriceInput,
+  resolveOperationPricing,
 } from './debtLogic';
 
 test('DEFAULT_DEMO_DEBTS matches initial 3 debtors and stats', () => {
@@ -301,3 +303,90 @@ test('buildWhatsAppReminderMessage mentions debt items and formatProductsCountLa
   assert.ok(msgWithItems.includes('Zapatos Adidas y Camisa (x2)'));
   assert.ok(msgWithItems.includes('$150 USD'));
 });
+
+test('parseEditablePriceInput parses decimal prices and handles empty/invalid inputs', () => {
+  assert.equal(parseEditablePriceInput('25'), 25);
+  assert.equal(parseEditablePriceInput('25,50'), 25.5);
+  assert.equal(parseEditablePriceInput(' 30.75 '), 30.75);
+  assert.equal(parseEditablePriceInput('0'), 0);
+  assert.equal(parseEditablePriceInput(''), undefined);
+  assert.equal(parseEditablePriceInput('   '), undefined);
+  assert.equal(parseEditablePriceInput('-5'), undefined);
+  assert.equal(parseEditablePriceInput('abc'), undefined);
+});
+
+test('resolveOperationPricing supports per-customer discount and markup without mutating catalog price', () => {
+  // 1. Explicit unitPriceUsd override ($30 catalog -> $25 for María)
+  const discounted = resolveOperationPricing({
+    items: [
+      {
+        productId: 'inv_pantalon',
+        name: 'Pantalón',
+        quantity: 1,
+        explicitUnitPriceUsd: 25,
+        catalogPriceUsd: 30,
+      },
+    ],
+    providedTotalUsd: 25,
+  });
+  assert.equal(discounted.totalUsd, 25);
+  assert.equal(discounted.items[0].unitPriceUsd, 25);
+  assert.equal(discounted.items[0].catalogPriceUsd, 30);
+  assert.equal(discounted.items[0].isCustomPrice, true);
+
+  // 2. Explicit unitPriceUsd wins even if providedTotalUsd mistakenly kept catalog $30
+  const explicitWinsOverCatalogTotal = resolveOperationPricing({
+    items: [
+      {
+        productId: 'inv_pantalon',
+        name: 'Pantalón',
+        quantity: 1,
+        explicitUnitPriceUsd: 25,
+        catalogPriceUsd: 30,
+      },
+    ],
+    providedTotalUsd: 30,
+  });
+  assert.equal(explicitWinsOverCatalogTotal.totalUsd, 25);
+  assert.equal(explicitWinsOverCatalogTotal.items[0].unitPriceUsd, 25);
+
+  // 3. Single item where only providedTotalUsd ($25) was passed without unitPriceUsd
+  const singleTotalOverride = resolveOperationPricing({
+    items: [
+      {
+        productId: 'inv_pantalon',
+        name: 'Pantalón',
+        quantity: 2,
+        catalogPriceUsd: 30,
+      },
+    ],
+    providedTotalUsd: 50,
+  });
+  assert.equal(singleTotalOverride.totalUsd, 50);
+  assert.equal(singleTotalOverride.items[0].unitPriceUsd, 25);
+  assert.equal(singleTotalOverride.items[0].isCustomPrice, true);
+
+  // 4. Multi-row custom price + standard catalog price
+  const mixed = resolveOperationPricing({
+    items: [
+      {
+        productId: 'inv_pantalon',
+        name: 'Pantalón',
+        quantity: 2,
+        explicitUnitPriceUsd: 25,
+        catalogPriceUsd: 30,
+      },
+      {
+        productId: 'inv_camisa',
+        name: 'Camisa',
+        quantity: 1,
+        catalogPriceUsd: 20,
+      },
+    ],
+  });
+  assert.equal(mixed.totalUsd, 70);
+  assert.equal(mixed.items[0].unitPriceUsd, 25);
+  assert.equal(mixed.items[1].unitPriceUsd, 20);
+  assert.equal(mixed.items[1].isCustomPrice, false);
+});
+

@@ -14,6 +14,7 @@ import {
   ChatDebtActionCard,
   ChatDebtorsRankingCard,
   ChatInventoryStockCard,
+  ChatNoteItemsAddedCard,
   ChatPendingDebtsCard,
   ChatSaleCompletedCard,
 } from './ChatActionCards';
@@ -29,6 +30,7 @@ interface ChatThreadProps {
   onOpenCustomerById?: (clientId?: string) => void;
   onOpenLibreta?: () => void;
   onOpenInventory?: () => void;
+  onOpenNotas?: () => void;
   onApplyBulkPrice?: (
     updates: Array<{ productId: string; newPriceUsd: number }>
   ) => Promise<void>;
@@ -44,6 +46,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   onOpenCustomerById,
   onOpenLibreta,
   onOpenInventory,
+  onOpenNotas,
   onApplyBulkPrice,
 }) => {
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -318,6 +321,20 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                     <div key={key} className="w-full max-w-[350px]">
                       <ChatCriticalStockAlertCard
                         payload={action.criticalStockAlert}
+                      />
+                    </div>
+                  );
+                }
+
+                if (
+                  action.type === 'note_items_added' &&
+                  action.noteItemsAdded
+                ) {
+                  return (
+                    <div key={key} className="w-full max-w-[350px]">
+                      <ChatNoteItemsAddedCard
+                        payload={action.noteItemsAdded}
+                        onOpenNotas={() => onOpenNotas?.()}
                       />
                     </div>
                   );

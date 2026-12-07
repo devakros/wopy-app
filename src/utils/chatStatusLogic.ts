@@ -15,6 +15,7 @@ const WRITE_TOOL_NAMES = new Set([
   'register_debt',
   'register_debt_payment',
   'register_cash_sale',
+  'add_note_items',
 ]);
 
 const QUERY_TOOL_NAMES = new Set([
@@ -27,6 +28,7 @@ const QUERY_TOOL_NAMES = new Set([
   'list_pending_debts',
   'get_client_account_status',
   'find_customers',
+  'list_note_groups',
 ]);
 
 export function resolveStatusBeforeTools(

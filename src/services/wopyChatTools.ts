@@ -11,6 +11,7 @@ import { findCustomersByQuery } from '../utils/customerLogic.ts';
 import {
   convertUsdToVes,
   normalizeSearchText,
+  resolveOperationPricing,
 } from '../utils/debtLogic.ts';
 import {
   buildDailyFinancialReport,
@@ -28,9 +29,15 @@ import {
   toIsoDateString,
 } from '../utils/reputationLogic.ts';
 import {
+  findNoteGroupByTitle,
+  getNoteGroupProgress,
+} from '../utils/notesLogic.ts';
+import {
   type ChatContextSnapshot,
+  addItemsToNamedGroupInSupabase,
   createClientInSupabase,
   fetchChatContextSnapshot,
+  fetchNoteGroupsFromSupabase,
   formatCustomerQuickSummary,
   getClientAccountStatusFromSupabase,
   registerCashSaleInSupabase,
@@ -133,14 +140,14 @@ export const WOPY_TOOL_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: 'register_debt',
     description:
-      'Registra un fiado en `debts` y `debt_items`, descuenta stock y actualiza el cliente a `deudor` o `en_mora`. Omite fecha si no la dieron.',
+      'Registra un fiado en `debts` y `debt_items`, descuenta stock y actualiza el cliente a `deudor` o `en_mora`. Omite fecha si no la dieron. Soporta precios puntuales por cliente vía `unitPriceUsd` o `amountUsd` SIN alterar el precio del catálogo en `inventory`.',
     parameters: {
       type: Type.OBJECT,
       properties: {
         customerName: { type: Type.STRING, description: 'Nombre del cliente.' },
         amountUsd: {
           type: Type.NUMBER,
-          description: 'Total USD (opcional si está en inventario).',
+          description: 'Total USD acordado (opcional si está en inventario).',
         },
         dueDateInput: {
           type: Type.STRING,
@@ -157,7 +164,11 @@ export const WOPY_TOOL_DECLARATIONS: FunctionDeclaration[] = [
             properties: {
               productName: { type: Type.STRING },
               quantity: { type: Type.NUMBER },
-              unitPriceUsd: { type: Type.NUMBER },
+              unitPriceUsd: {
+                type: Type.NUMBER,
+                description:
+                  'Precio unitario acordado en USD para esta venta puntual (ej. descuento o recargo solo para este cliente; no modifica `inventory`).',
+              },
             },
             required: ['productName'],
           },
@@ -312,7 +323,11 @@ export const WOPY_TOOL_DECLARATIONS: FunctionDeclaration[] = [
             properties: {
               productName: { type: Type.STRING },
               quantity: { type: Type.NUMBER },
-              unitPriceUsd: { type: Type.NUMBER },
+              unitPriceUsd: {
+                type: Type.NUMBER,
+                description:
+                  'Precio unitario acordado en USD para este cliente (si difiere del catálogo; no modifica `inventory`).',
+              },
             },
             required: ['productName'],
           },
@@ -344,6 +359,42 @@ export const WOPY_TOOL_DECLARATIONS: FunctionDeclaration[] = [
         queryOrCategory: {
           type: Type.STRING,
           description: 'Filtro opcional de categoría o producto.',
+        },
+      },
+    },
+  },
+  {
+    name: 'add_note_items',
+    description:
+      'Anota uno o varios artículos/pendientes dentro de una lista o agrupación de Notas en Supabase (`note_groups` y `note_items`). Busca el grupo por nombre o lo crea si no existe.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        groupTitle: {
+          type: Type.STRING,
+          description:
+            'Nombre de la lista o agrupación (ej. "Centro Comercial", "Supermercado", "Encargos").',
+        },
+        items: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description:
+            'Lista de artículos o pendientes individuales a insertar en note_items (ej. ["5 pantalones negros", "3 blusas"]).',
+        },
+      },
+      required: ['groupTitle', 'items'],
+    },
+  },
+  {
+    name: 'list_note_groups',
+    description:
+      'Consulta las listas y pendientes actuales guardados en la sección Notas de Supabase (`note_groups` y `note_items`).',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        groupTitle: {
+          type: Type.STRING,
+          description: 'Nombre opcional de la lista específica a consultar.',
         },
       },
     },
@@ -422,6 +473,17 @@ export function buildWopySystemInstruction(params: {
           .join('\n')
       : 'Ninguna.';
 
+  const noteGroupsSummary =
+    context.noteGroups.length > 0
+      ? context.noteGroups
+          .slice(0, 15)
+          .map((g) => {
+            const prog = getNoteGroupProgress(g);
+            return `- ${g.title} (${prog.label})`;
+          })
+          .join('\n')
+      : 'Ninguna.';
+
   return `Eres Wopy, asistente gerencial integral de ${storeName || 'la tienda'} para ${userName} (conectado en tiempo real a Supabase). Hoy: ${todayIso} (${todayFormatted}). Tasa BCV: ${effectiveBcv.toFixed(2)} Bs/$.
 
 Reglas:
@@ -430,6 +492,7 @@ Reglas:
 - Cliente nuevo sin compra -> create_customer. Si faltó teléfono, pregunta "¿Tienes su número de WhatsApp?". Al recibir número -> update_customer_whatsapp.
 - Venta pagada completa / de contado (ej. "Vendí X a Y, pagó completo") -> register_cash_sale (crea cliente al día si es nuevo, descuenta stock y registra compra en una transacción).
 - Fiado / crédito -> register_debt (omite fecha si no la dieron). Si devuelve needsDueDate:true, pregunta SOLO "¿Cuándo debería pagarte [Nombre] esa deuda?". Al recibir fecha -> update_debt_due_date.
+- Precios puntuales por cliente (fiado o contado): si indican un precio especial, rebaja o recargo para un cliente específico (ej. "un pantalón que vale 30 pero déjaselo en 25 fiado"), pasa el precio acordado en unitPriceUsd (25) y amountUsd (25). NUNCA cambies el precio base del catálogo en inventory.
 - Abono -> register_debt_payment.
 - Cobranzas personalizadas:
   * "Escríbele a [Cliente] un recordatorio..." -> draft_collection_reminder (la app muestra tarjeta con mensaje editable, Copiar y WhatsApp).
@@ -440,6 +503,7 @@ Reglas:
   * "Sube/baja X% a [categoría/producto]" -> preview_bulk_price_update (NUNCA digas que ya se aplicó; explica que mostraste la vista previa para confirmar con Aplicar cambios o Cancelar).
   * "¿Qué productos están por debajo de X unidades?" / stock crítico -> check_critical_stock (la app incluye botón de lista de compras para proveedor).
 - Caja diaria y reporte financiero flash ("¿Cuánto vendimos hoy y cuánto hay pendiente?") -> get_daily_financial_report.
+- Notas y listas ("Anota en la lista de [Nombre]: ...", "Agrega a [Lista]: ...") -> add_note_items (busca el grupo en note_groups o lo crea si no existe e inserta los artículos en note_items). Para revisar listas -> list_note_groups.
 
 Contexto (${todayIso}):
 - Cliente activo: ${activeCustomer ? `${activeCustomer.name} (${activeCustomer.id})` : 'Ninguno'}
@@ -448,7 +512,9 @@ ${customerSummary}
 - Deudas activas (${context.debts.length}):
 ${activeDebtsSummary}
 - Inventario (${context.products.length}):
-${inventorySummary}`;
+${inventorySummary}
+- Listas de Notas (${context.noteGroups.length}):
+${noteGroupsSummary}`;
 }
 
 export interface ExecuteWopyToolContext {
@@ -719,8 +785,14 @@ export async function executeWopyToolCall(
   if (callName === 'register_debt') {
     const customerName = String(args.customerName || '').trim();
     const rawItems = Array.isArray(args.items) ? args.items : [];
-    const mappedItems: DebtLineItem[] = [];
-    let computedTotal = 0;
+
+    const pricingInputs: Array<{
+      productId?: string;
+      name: string;
+      quantity: number;
+      explicitUnitPriceUsd?: number;
+      catalogPriceUsd?: number;
+    }> = [];
 
     for (const rawItem of rawItems) {
       if (!rawItem || typeof rawItem !== 'object') continue;
@@ -739,31 +811,42 @@ export async function executeWopyToolCall(
           normItem.includes(normalizeSearchText(p.name))
         );
 
-      const unitPrice =
+      const explicitUnitPrice =
         typeof rec.unitPriceUsd === 'number' &&
         Number.isFinite(rec.unitPriceUsd) &&
         rec.unitPriceUsd > 0
           ? rec.unitPriceUsd
-          : matchedProd?.price ?? 0;
+          : undefined;
 
-      if (unitPrice > 0) {
-        computedTotal += unitPrice * qty;
-      }
-
-      mappedItems.push({
+      pricingInputs.push({
         productId: matchedProd?.id,
         name: matchedProd?.name ?? prodName,
         quantity: qty,
-        priceUsd: unitPrice > 0 ? unitPrice : undefined,
+        explicitUnitPriceUsd: explicitUnitPrice,
+        catalogPriceUsd: matchedProd?.price,
       });
     }
 
     const providedAmount =
-      typeof args.amountUsd === 'number' && Number.isFinite(args.amountUsd)
+      typeof args.amountUsd === 'number' &&
+      Number.isFinite(args.amountUsd) &&
+      args.amountUsd > 0
         ? args.amountUsd
-        : 0;
-    const finalAmountUsd =
-      providedAmount > 0 ? providedAmount : Math.round(computedTotal * 100) / 100;
+        : undefined;
+
+    const resolvedPricing = resolveOperationPricing({
+      items: pricingInputs,
+      providedTotalUsd: providedAmount,
+    });
+
+    const mappedItems: DebtLineItem[] = resolvedPricing.items.map((item) => ({
+      productId: item.productId,
+      name: item.name,
+      quantity: item.quantity,
+      priceUsd: item.unitPriceUsd > 0 ? item.unitPriceUsd : undefined,
+    }));
+
+    const finalAmountUsd = resolvedPricing.totalUsd;
 
     if (finalAmountUsd <= 0) {
       return {
@@ -851,6 +934,14 @@ export async function executeWopyToolCall(
         amountUsd: finalAmountUsd,
         dueDateIso: regResult.dueDateIso,
         deductedItems: regResult.deductedItems,
+        catalogPriceUnchanged: true,
+        customPricedItems: resolvedPricing.items
+          .filter((it) => it.isCustomPrice)
+          .map((it) => ({
+            name: it.name,
+            agreedUnitPriceUsd: it.unitPriceUsd,
+            catalogPriceUsd: it.catalogPriceUsd,
+          })),
       },
       snapshot,
       activeCustomerId,
@@ -1468,6 +1559,128 @@ export async function executeWopyToolCall(
         threshold: alert.threshold,
         count: alert.items.length,
         items: alert.items,
+      },
+      snapshot,
+      activeCustomerId,
+      mutated,
+      actionsToAppend,
+    };
+  }
+
+  if (callName === 'add_note_items') {
+    const groupTitle = String(args.groupTitle || '').trim();
+    const rawItems = Array.isArray(args.items)
+      ? args.items.map((item) => String(item || '').trim()).filter(Boolean)
+      : [];
+
+    if (!groupTitle || rawItems.length === 0) {
+      return {
+        toolResult: {
+          ok: false,
+          error: 'Debes indicar el nombre de la lista y al menos un artículo.',
+        },
+        snapshot,
+        activeCustomerId,
+        mutated,
+        actionsToAppend,
+      };
+    }
+
+    const res = await addItemsToNamedGroupInSupabase(ctx.supabase, {
+      groupTitle,
+      items: rawItems,
+    });
+
+    mutated = true;
+    snapshot = await fetchChatContextSnapshot(ctx.supabase);
+    const prog = getNoteGroupProgress(res.group);
+
+    actionsToAppend.push({
+      type: 'note_items_added',
+      noteItemsAdded: {
+        groupId: res.group.id,
+        groupTitle: res.group.title,
+        createdGroup: res.createdGroup,
+        addedItems: res.insertedItems.map((it) => ({
+          id: it.id,
+          text: it.text,
+        })),
+        completedCount: prog.completed,
+        totalCount: prog.total,
+      },
+    });
+
+    return {
+      toolResult: {
+        ok: true,
+        groupId: res.group.id,
+        groupTitle: res.group.title,
+        createdGroup: res.createdGroup,
+        addedCount: res.insertedItems.length,
+        addedItems: res.insertedItems.map((it) => it.text),
+        progress: prog.label,
+      },
+      snapshot,
+      activeCustomerId,
+      mutated,
+      actionsToAppend,
+    };
+  }
+
+  if (callName === 'list_note_groups') {
+    const groups = await fetchNoteGroupsFromSupabase(ctx.supabase);
+    const queryTitle =
+      typeof args.groupTitle === 'string' ? args.groupTitle.trim() : '';
+
+    if (queryTitle) {
+      const matched = findNoteGroupByTitle(groups, queryTitle);
+      if (!matched) {
+        return {
+          toolResult: {
+            ok: true,
+            found: false,
+            groups: [],
+          },
+          snapshot,
+          activeCustomerId,
+          mutated,
+          actionsToAppend,
+        };
+      }
+      const prog = getNoteGroupProgress(matched);
+      return {
+        toolResult: {
+          ok: true,
+          found: true,
+          group: {
+            id: matched.id,
+            title: matched.title,
+            progress: prog.label,
+            items: matched.items.map((it) => ({
+              text: it.text,
+              isCompleted: it.isCompleted,
+            })),
+          },
+        },
+        snapshot,
+        activeCustomerId,
+        mutated,
+        actionsToAppend,
+      };
+    }
+
+    return {
+      toolResult: {
+        ok: true,
+        count: groups.length,
+        groups: groups.map((g) => ({
+          id: g.id,
+          title: g.title,
+          progress: getNoteGroupProgress(g).label,
+          pendingItems: g.items
+            .filter((it) => !it.isCompleted)
+            .map((it) => it.text),
+        })),
       },
       snapshot,
       activeCustomerId,

@@ -7,6 +7,7 @@ import { CustomerDetailModal } from './components/CustomerDetailModal';
 import { CustomerDetailView } from './components/CustomerDetailView';
 import { InventarioView } from './components/InventarioView';
 import { LibretaView } from './components/LibretaView';
+import { NotasView } from './components/NotasView';
 import { NotificationsSheet } from './components/NotificationsSheet';
 import { PushNavigator } from './components/PushNavigator';
 import { SettingsView, type SettingsRoute } from './components/SettingsView';
@@ -20,17 +21,24 @@ import {
   addMoreToDebtInSupabase,
   applyBulkInventoryPriceUpdateInSupabase,
   archiveDebtInSupabase,
+  clearCompletedNoteItemsInSupabase,
   createClientInSupabase,
+  createNoteGroupInSupabase,
+  createNoteItemInSupabase,
   createProductInSupabase,
   deleteClientInSupabase,
   deleteDebtInSupabase,
+  deleteNoteGroupInSupabase,
+  deleteNoteItemInSupabase,
   deleteProductInSupabase,
   ensureCategoryInSupabase,
   fetchWorkspaceSnapshot,
   registerDebtInSupabase,
   registerDebtPaymentInSupabase,
+  renameNoteGroupInSupabase,
   restockProductInSupabase,
   restoreDebtInSupabase,
+  toggleNoteItemInSupabase,
   updateClientInSupabase,
   updateDebtInSupabase,
   updateProductInSupabase,
@@ -41,6 +49,7 @@ import type {
   ChatMessage,
   Customer,
   DebtItem,
+  NoteGroup,
   NoteItem,
   NotificationPreferences,
   ProductItem,
@@ -109,6 +118,7 @@ export default function App() {
   const [archivedDebts, setArchivedDebts] = useState<DebtItem[]>([]);
   const [products, setProducts] = useState<ProductItem[]>([]);
   const [customCategories, setCustomCategories] = useState<string[]>([]);
+  const [noteGroups, setNoteGroups] = useState<NoteGroup[]>([]);
   const [userName, setUserName] = useState<string>(() => loadUserName());
   const [pinnedToolIds, setPinnedToolIds] = useState<ToolId[]>(() =>
     loadPinnedToolIds()
@@ -147,12 +157,16 @@ export default function App() {
       customers: Customer[];
       debts: DebtItem[];
       archivedDebts?: DebtItem[];
+      noteGroups?: NoteGroup[];
     }) => {
       setCustomers(snapshot.customers);
       setDebts(snapshot.debts);
       setArchivedDebts(snapshot.archivedDebts ?? []);
       setProducts(snapshot.products);
       setCustomCategories(snapshot.categories.map((cat) => cat.name));
+      if (snapshot.noteGroups) {
+        setNoteGroups(snapshot.noteGroups);
+      }
     },
     []
   );
@@ -208,6 +222,16 @@ export default function App() {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'debt_items' },
+        scheduleRefresh
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'note_groups' },
+        scheduleRefresh
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'note_items' },
         scheduleRefresh
       )
       .subscribe();
@@ -788,6 +812,94 @@ export default function App() {
     [isOnline, refreshWorkspace]
   );
 
+  const handleCreateNoteGroup = useCallback(
+    async (title: string): Promise<NoteGroup> => {
+      const created = await createNoteGroupInSupabase(supabase, { title });
+      setNoteGroups((prev) => [...prev, created]);
+      void refreshWorkspace();
+      return created;
+    },
+    [refreshWorkspace]
+  );
+
+  const handleRenameNoteGroup = useCallback(
+    async (groupId: string, nextTitle: string) => {
+      setNoteGroups((prev) =>
+        prev.map((g) => (g.id === groupId ? { ...g, title: nextTitle } : g))
+      );
+      await renameNoteGroupInSupabase(supabase, groupId, nextTitle);
+      void refreshWorkspace();
+    },
+    [refreshWorkspace]
+  );
+
+  const handleDeleteNoteGroup = useCallback(
+    async (groupId: string) => {
+      setNoteGroups((prev) => prev.filter((g) => g.id !== groupId));
+      await deleteNoteGroupInSupabase(supabase, groupId);
+      void refreshWorkspace();
+    },
+    [refreshWorkspace]
+  );
+
+  const handleCreateNoteItem = useCallback(
+    async (groupId: string, text: string) => {
+      const created = await createNoteItemInSupabase(supabase, { groupId, text });
+      setNoteGroups((prev) =>
+        prev.map((g) =>
+          g.id === groupId ? { ...g, items: [...g.items, created] } : g
+        )
+      );
+      void refreshWorkspace();
+    },
+    [refreshWorkspace]
+  );
+
+  const handleToggleNoteItem = useCallback(
+    async (itemId: string, nextCompleted: boolean) => {
+      setNoteGroups((prev) =>
+        prev.map((g) => ({
+          ...g,
+          items: g.items.map((it) =>
+            it.id === itemId ? { ...it, isCompleted: nextCompleted } : it
+          ),
+        }))
+      );
+      await toggleNoteItemInSupabase(supabase, itemId, nextCompleted);
+      void refreshWorkspace();
+    },
+    [refreshWorkspace]
+  );
+
+  const handleDeleteNoteItem = useCallback(
+    async (itemId: string) => {
+      setNoteGroups((prev) =>
+        prev.map((g) => ({
+          ...g,
+          items: g.items.filter((it) => it.id !== itemId),
+        }))
+      );
+      await deleteNoteItemInSupabase(supabase, itemId);
+      void refreshWorkspace();
+    },
+    [refreshWorkspace]
+  );
+
+  const handleClearCompletedNoteItems = useCallback(
+    async (groupId: string) => {
+      setNoteGroups((prev) =>
+        prev.map((g) =>
+          g.id === groupId
+            ? { ...g, items: g.items.filter((it) => !it.isCompleted) }
+            : g
+        )
+      );
+      await clearCompletedNoteItemsInSupabase(supabase, groupId);
+      void refreshWorkspace();
+    },
+    [refreshWorkspace]
+  );
+
   const handleSelectCustomerById = (customerId: string) => {
     const found = customers.find((c) => c.id === customerId);
     if (found) {
@@ -831,6 +943,7 @@ export default function App() {
             }}
             onOpenLibreta={() => pushRoute('tool:libreta')}
             onOpenInventory={() => pushRoute('tool:inventario')}
+            onOpenNotas={() => pushRoute('tool:notas')}
             onApplyBulkPrice={handleApplyBulkPrice}
           />
 
@@ -903,6 +1016,22 @@ export default function App() {
           onDeleteProduct={handleDeleteProduct}
           onRestockProduct={handleRestockProduct}
           onMarkPreorderReceived={handleMarkPreorderReceived}
+        />
+      );
+    }
+
+    if (route === 'tool:notas') {
+      return (
+        <NotasView
+          noteGroups={noteGroups}
+          onOpenMenu={() => pushRoute('drawer')}
+          onCreateGroup={handleCreateNoteGroup}
+          onRenameGroup={handleRenameNoteGroup}
+          onDeleteGroup={handleDeleteNoteGroup}
+          onCreateItem={handleCreateNoteItem}
+          onToggleItem={handleToggleNoteItem}
+          onDeleteItem={handleDeleteNoteItem}
+          onClearCompleted={handleClearCompletedNoteItems}
         />
       );
     }

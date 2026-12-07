@@ -5,6 +5,7 @@ export const ALL_TOOLS: ToolDefinition[] = [
   { id: 'libreta', label: 'Libreta' },
   { id: 'clientes', label: 'Clientes' },
   { id: 'inventario', label: 'Inventario' },
+  { id: 'notas', label: 'Notas' },
   { id: 'tienda', label: 'Tienda' },
   { id: 'agentes', label: 'Agentes' },
   { id: 'conocimiento', label: 'Conocimiento' },
@@ -17,6 +18,7 @@ export const DEFAULT_PINNED_IDS: ToolId[] = [
   'libreta',
   'clientes',
   'inventario',
+  'notas',
 ];
 
 const VALID_TOOL_IDS = new Set<ToolId>(ALL_TOOLS.map((t) => t.id));

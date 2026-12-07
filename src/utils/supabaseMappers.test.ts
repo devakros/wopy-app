@@ -280,4 +280,43 @@ test('assembleWorkspaceSnapshot maps cash purchases (compra) into customer purch
   assert.equal(snapshot.customers[0].purchases?.[0].statusTone, 'green');
 });
 
+test('assembleWorkspaceSnapshot maps note_groups and note_items with pending items ordered before completed', () => {
+  const snapshot = assembleWorkspaceSnapshot({
+    categories: [],
+    inventoryRows: [],
+    clientRows: [],
+    activityRows: [],
+    debtRows: [],
+    noteGroupRows: [
+      { id: 'ng_2', title: 'Supermercado', position: 2, created_at: '2026-12-06T10:01:00Z' },
+      { id: 'ng_1', title: 'Centro Comercial', position: 1, created_at: '2026-12-06T10:00:00Z' },
+    ],
+    noteItemRows: [
+      {
+        id: 'ni_1',
+        group_id: 'ng_1',
+        text: '5 pantalones negros',
+        is_completed: true,
+        position: 0,
+        created_at: '2026-12-06T10:00:00Z',
+      },
+      {
+        id: 'ni_2',
+        group_id: 'ng_1',
+        text: '3 blusas',
+        is_completed: false,
+        position: 1,
+        created_at: '2026-12-06T10:01:00Z',
+      },
+    ],
+  });
+
+  assert.equal(snapshot.noteGroups.length, 2);
+  assert.equal(snapshot.noteGroups[0].title, 'Centro Comercial');
+  assert.deepEqual(
+    snapshot.noteGroups[0].items.map((i) => i.id),
+    ['ni_2', 'ni_1']
+  );
+});
+
 

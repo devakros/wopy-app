@@ -1,6 +1,7 @@
 import type {
   CategoryIconKind,
   CategoryItem,
+  ChecklistNoteItem,
   Customer,
   CustomerActivityEvent,
   CustomerGender,
@@ -9,6 +10,7 @@ import type {
   CustomerTrustLevel,
   DebtItem,
   DebtLineItem,
+  NoteGroup,
   ProductItem,
 } from '../types/wopy';
 import {
@@ -17,6 +19,7 @@ import {
   normalizeSearchText,
 } from './debtLogic';
 import { resolveCategoryIconKind } from './inventoryLogic';
+import { sortNoteGroups } from './notesLogic';
 
 export type SupabaseIconKey =
   | 'shoe'
@@ -126,12 +129,29 @@ export interface SupabaseDebtRow {
   debt_items?: SupabaseDebtItemRow[] | null;
 }
 
+export interface SupabaseNoteGroupRow {
+  id: string;
+  title: string;
+  position: number | null;
+  created_at?: string | null;
+}
+
+export interface SupabaseNoteItemRow {
+  id: string;
+  group_id: string;
+  text: string;
+  is_completed: boolean | null;
+  position: number | null;
+  created_at?: string | null;
+}
+
 export interface WorkspaceSnapshot {
   categories: CategoryItem[];
   products: ProductItem[];
   customers: Customer[];
   debts: DebtItem[];
   archivedDebts: DebtItem[];
+  noteGroups: NoteGroup[];
 }
 
 export function toSupabaseIconKey(kind: CategoryIconKind): SupabaseIconKey {
@@ -394,6 +414,36 @@ export function mapInventoryRow(row: SupabaseInventoryRow): ProductItem {
   };
 }
 
+export function assembleNoteGroups(
+  groupRows: SupabaseNoteGroupRow[],
+  itemRows: SupabaseNoteItemRow[]
+): NoteGroup[] {
+  const itemsByGroup = new Map<string, ChecklistNoteItem[]>();
+  for (const row of itemRows) {
+    const mapped: ChecklistNoteItem = {
+      id: row.id,
+      groupId: row.group_id,
+      text: row.text,
+      isCompleted: Boolean(row.is_completed),
+      position: typeof row.position === 'number' ? row.position : 0,
+      createdAt: row.created_at || '',
+    };
+    const list = itemsByGroup.get(row.group_id) ?? [];
+    list.push(mapped);
+    itemsByGroup.set(row.group_id, list);
+  }
+
+  const mappedGroups: NoteGroup[] = groupRows.map((grp) => ({
+    id: grp.id,
+    title: grp.title,
+    position: typeof grp.position === 'number' ? grp.position : 0,
+    createdAt: grp.created_at || '',
+    items: itemsByGroup.get(grp.id) ?? [],
+  }));
+
+  return sortNoteGroups(mappedGroups);
+}
+
 export function assembleWorkspaceSnapshot(
   raw: {
     categories: SupabaseCategoryRow[];
@@ -401,6 +451,8 @@ export function assembleWorkspaceSnapshot(
     clientRows: SupabaseClientRow[];
     activityRows: SupabaseActivityRow[];
     debtRows: SupabaseDebtRow[];
+    noteGroupRows?: SupabaseNoteGroupRow[];
+    noteItemRows?: SupabaseNoteItemRow[];
   },
   now = new Date()
 ): WorkspaceSnapshot {
@@ -690,11 +742,17 @@ export function assembleWorkspaceSnapshot(
     };
   });
 
+  const noteGroups = assembleNoteGroups(
+    raw.noteGroupRows ?? [],
+    raw.noteItemRows ?? []
+  );
+
   return {
     categories,
     products,
     customers,
     debts,
     archivedDebts,
+    noteGroups,
   };
 }

@@ -12,7 +12,7 @@ test('splitToolsByPinned splits initial Favoritas and Herramientas accurately', 
   const { favorites, tools } = splitToolsByPinned(DEFAULT_PINNED_IDS);
   assert.deepEqual(
     favorites.map((t) => t.label),
-    ['Chat', 'Libreta', 'Clientes', 'Inventario']
+    ['Chat', 'Libreta', 'Clientes', 'Inventario', 'Notas']
   );
   assert.deepEqual(
     tools.map((t) => t.label),

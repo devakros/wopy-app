@@ -3,6 +3,7 @@ export type ToolId =
   | 'libreta'
   | 'clientes'
   | 'inventario'
+  | 'notas'
   | 'tienda'
   | 'agentes'
   | 'conocimiento'
@@ -72,6 +73,23 @@ export interface NoteItem {
   createdAt: string;
 }
 
+export interface ChecklistNoteItem {
+  id: string;
+  groupId: string;
+  text: string;
+  isCompleted: boolean;
+  position: number;
+  createdAt: string;
+}
+
+export interface NoteGroup {
+  id: string;
+  title: string;
+  position: number;
+  createdAt: string;
+  items: ChecklistNoteItem[];
+}
+
 export type InventoryStockFilter =
   | 'all'
   | 'available'
@@ -132,7 +150,8 @@ export type ChatActionType =
   | 'bulk_price_preview'
   | 'sale_completed'
   | 'daily_financial_report'
-  | 'critical_stock_alert';
+  | 'critical_stock_alert'
+  | 'note_items_added';
 
 export interface ChatDebtCardPayload {
   debtId?: string;
@@ -297,6 +316,18 @@ export interface ChatCriticalStockAlertPayload {
   supplierWhatsappUrl: string;
 }
 
+export interface ChatNoteItemsAddedPayload {
+  groupId: string;
+  groupTitle: string;
+  createdGroup: boolean;
+  addedItems: Array<{
+    id: string;
+    text: string;
+  }>;
+  completedCount: number;
+  totalCount: number;
+}
+
 export interface ChatAction {
   type: ChatActionType;
   customer?: Customer;
@@ -312,6 +343,7 @@ export interface ChatAction {
   saleCompleted?: ChatSaleCompletedPayload;
   dailyFinancialReport?: ChatDailyFinancialReportPayload;
   criticalStockAlert?: ChatCriticalStockAlertPayload;
+  noteItemsAdded?: ChatNoteItemsAddedPayload;
 }
 
 export interface ChatAttachment {
