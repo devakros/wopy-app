@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Image as ImageIcon, Minus, Plus, Trash2, X } from 'lucide-react';
+import { Camera, Image as ImageIcon, Minus, Plus, Trash2, X } from 'lucide-react';
 import type { ProductItem } from '../types/wopy';
 import {
   convertUsdToVes,
   formatVesAmount,
   normalizeSearchText,
 } from '../utils/debtLogic';
+import { compressProductImageFile } from '../utils/imageCompression';
 import {
   type CreateProductInput,
   resolveCategoryIconKind,
@@ -49,10 +50,14 @@ export const RegisterProductModal: React.FC<RegisterProductModalProps> = ({
   const [priceInput, setPriceInput] = useState('');
   const [stockInput, setStockInput] = useState('1');
   const [imageUrl, setImageUrl] = useState('');
+  const [isChangingPhoto, setIsChangingPhoto] = useState(false);
+  const [isProcessingImage, setIsProcessingImage] = useState(false);
+  const [imageError, setImageError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const newCategoryInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -78,6 +83,9 @@ export const RegisterProductModal: React.FC<RegisterProductModalProps> = ({
       setImageUrl('');
       setConfirmDelete(false);
     }
+    setIsChangingPhoto(false);
+    setIsProcessingImage(false);
+    setImageError(null);
     setIsSaving(false);
   }, [isOpen, editingProduct]);
 
@@ -140,6 +148,7 @@ export const RegisterProductModal: React.FC<RegisterProductModalProps> = ({
     name.trim().length > 0 &&
     category.trim().length > 0 &&
     parsedPrice > 0 &&
+    !isProcessingImage &&
     !isSaving;
 
   const handleConfirmNewCategory = async () => {
@@ -156,16 +165,30 @@ export const RegisterProductModal: React.FC<RegisterProductModalProps> = ({
     }
   };
 
-  const handleImageFile = (event: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
+    event.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setImageUrl(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
+
+    if (file.type && !file.type.startsWith('image/')) {
+      setImageError('Selecciona un archivo de imagen válido.');
+      return;
+    }
+
+    setImageError(null);
+    setIsProcessingImage(true);
+    try {
+      const compressedDataUrl = await compressProductImageFile(file, {
+        maxDimension: 900,
+        quality: 0.8,
+      });
+      setImageUrl(compressedDataUrl);
+      setIsChangingPhoto(false);
+    } catch {
+      setImageError('No se pudo procesar la foto. Intenta de nuevo.');
+    } finally {
+      setIsProcessingImage(false);
+    }
   };
 
   const handleSubmit = async (event: React.FormEvent) => {
@@ -182,7 +205,7 @@ export const RegisterProductModal: React.FC<RegisterProductModalProps> = ({
           sizes: sizes.trim() || 'Única',
           stock: parsedStock,
           isPreorder: parsedStock > 0 ? false : editingProduct.isPreorder,
-          imageUrl: imageUrl.trim() || undefined,
+          imageUrl: imageUrl.trim(),
         });
       } else {
         await onSaveCreate({
@@ -499,55 +522,157 @@ export const RegisterProductModal: React.FC<RegisterProductModalProps> = ({
               </div>
             </div>
 
-            {/* Campo 5: Imagen del producto (al final) */}
+            {/* Campo 5: Imagen del producto (Cámara o Galería + Previsualización) */}
             <div>
               <span className="mb-2 block text-[13px] text-[#71717A] dark:text-[#A1A1AA]">
-                Agrega una imagen o deja la imagen predeterminada
+                Foto del producto (opcional)
               </span>
 
               <input
-                ref={fileInputRef}
+                ref={cameraInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={handleImageFile}
+                className="hidden"
+                tabIndex={-1}
+                data-testid="product-camera-input"
+              />
+
+              <input
+                ref={galleryInputRef}
                 type="file"
                 accept="image/*"
                 onChange={handleImageFile}
                 className="hidden"
+                tabIndex={-1}
+                data-testid="product-gallery-input"
               />
 
               {imageUrl ? (
-                <div className="relative overflow-hidden rounded-2xl border border-[#E5E3EA] bg-gray-100 dark:border-white/15 dark:bg-white/8">
-                  <img
-                    src={imageUrl}
-                    alt={name || 'Imagen del producto'}
-                    referrerPolicy="no-referrer"
-                    className="h-36 w-full object-cover"
-                  />
-                  <div className="flex items-center justify-between gap-2 bg-white/95 px-3 py-2 backdrop-blur-xs dark:bg-[#19191F]/95">
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="text-[12.5px] font-semibold text-[#18181B] hover:underline dark:text-[#F4F4F5]"
-                    >
-                      Cambiar imagen
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setImageUrl('')}
-                      className="text-[12.5px] font-semibold text-[#B91C1C] hover:underline dark:text-[#FCA5A5]"
-                    >
-                      Usar predeterminada
-                    </button>
+                <div
+                  data-testid="product-image-preview-card"
+                  className="overflow-hidden rounded-2xl border border-[#E5E3EA] bg-gray-100 dark:border-white/15 dark:bg-white/8"
+                >
+                  <div className="relative h-40 w-full overflow-hidden bg-gray-100 dark:bg-white/8">
+                    <img
+                      src={imageUrl}
+                      alt={name || 'Imagen del producto'}
+                      referrerPolicy="no-referrer"
+                      data-testid="product-image-preview"
+                      className="h-full w-full object-cover object-center"
+                    />
+                    {isProcessingImage && (
+                      <div className="absolute inset-0 flex items-center justify-center bg-black/45 text-[13px] font-medium text-white backdrop-blur-[1px]">
+                        Optimizando foto...
+                      </div>
+                    )}
                   </div>
+
+                  {!isChangingPhoto ? (
+                    <div className="flex items-center justify-between gap-2 border-t border-[#E5E3EA] bg-white px-3.5 py-2.5 dark:border-white/12 dark:bg-[#19191F]">
+                      <button
+                        type="button"
+                        disabled={isProcessingImage}
+                        onClick={() => setIsChangingPhoto(true)}
+                        data-testid="product-change-photo-button"
+                        className="text-[13px] font-semibold text-[#18181B] hover:underline disabled:opacity-50 dark:text-[#F4F4F5]"
+                      >
+                        Cambiar foto
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isProcessingImage}
+                        onClick={() => {
+                          setImageUrl('');
+                          setIsChangingPhoto(false);
+                          setImageError(null);
+                        }}
+                        data-testid="product-remove-photo-button"
+                        className="text-[13px] font-semibold text-[#B91C1C] hover:underline disabled:opacity-50 dark:text-[#FCA5A5]"
+                      >
+                        Quitar
+                      </button>
+                    </div>
+                  ) : (
+                    <div
+                      data-testid="product-change-photo-selector"
+                      className="space-y-2 border-t border-[#E5E3EA] bg-white p-2.5 dark:border-white/12 dark:bg-[#19191F]"
+                    >
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={isProcessingImage}
+                          onClick={() => cameraInputRef.current?.click()}
+                          data-testid="product-take-photo-button"
+                          className="flex items-center justify-center gap-1.5 rounded-xl border border-[#DFDCE6] bg-[#FAF9FC] px-3 py-2 text-[13px] font-medium text-[#18181B] transition-colors hover:bg-[#F3F2F6] disabled:opacity-50 dark:border-white/20 dark:bg-white/8 dark:text-[#F4F4F5] dark:hover:bg-white/12"
+                        >
+                          <Camera className="h-4 w-4 shrink-0" strokeWidth={1.9} />
+                          <span>Tomar foto</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isProcessingImage}
+                          onClick={() => galleryInputRef.current?.click()}
+                          data-testid="product-choose-gallery-button"
+                          className="flex items-center justify-center gap-1.5 rounded-xl border border-[#DFDCE6] bg-[#FAF9FC] px-3 py-2 text-[13px] font-medium text-[#18181B] transition-colors hover:bg-[#F3F2F6] disabled:opacity-50 dark:border-white/20 dark:bg-white/8 dark:text-[#F4F4F5] dark:hover:bg-white/12"
+                        >
+                          <ImageIcon className="h-4 w-4 shrink-0" strokeWidth={1.9} />
+                          <span>Elegir de galería</span>
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setIsChangingPhoto(false)}
+                        className="w-full py-1 text-center text-[12px] font-medium text-[#71717A] hover:text-[#18181B] dark:text-[#A1A1AA] dark:hover:text-[#F4F4F5]"
+                      >
+                        Cancelar cambio
+                      </button>
+                    </div>
+                  )}
                 </div>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  data-testid="upload-product-image-button"
-                  className="flex min-h-[124px] w-full flex-col items-center justify-center gap-1.5 rounded-2xl border border-dashed border-[#E2E0E8] bg-gray-100 px-4 py-6 text-[#9A96A3] transition-colors hover:bg-gray-200/70 focus-visible:ring-4 focus-visible:ring-[#EAE7F2] focus-visible:outline-none dark:border-white/15 dark:bg-white/8 dark:text-[#A1A1AA] dark:hover:bg-white/12"
+                <div
+                  data-testid="product-image-picker"
+                  className="rounded-2xl border border-dashed border-[#DFDCE6] bg-[#FAF9FC] p-3 dark:border-white/15 dark:bg-white/5"
                 >
-                  <ImageIcon className="h-6 w-6" strokeWidth={1.65} />
-                  <span className="text-[14.5px] font-medium">Subir imagen</span>
-                </button>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      disabled={isProcessingImage}
+                      onClick={() => cameraInputRef.current?.click()}
+                      data-testid="product-take-photo-button"
+                      className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-[#E5E3EA] bg-white px-3 py-4 text-[#18181B] shadow-2xs transition-colors hover:bg-[#F3F2F6] active:scale-[0.99] focus-visible:ring-4 focus-visible:ring-[#EAE7F2] focus-visible:outline-none disabled:opacity-50 dark:border-white/15 dark:bg-[#19191F] dark:text-[#F4F4F5] dark:hover:bg-white/10"
+                    >
+                      <Camera className="h-5 w-5" strokeWidth={1.85} />
+                      <span className="text-[13px] font-semibold">Tomar foto</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isProcessingImage}
+                      onClick={() => galleryInputRef.current?.click()}
+                      data-testid="product-choose-gallery-button"
+                      className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-[#E5E3EA] bg-white px-3 py-4 text-[#18181B] shadow-2xs transition-colors hover:bg-[#F3F2F6] active:scale-[0.99] focus-visible:ring-4 focus-visible:ring-[#EAE7F2] focus-visible:outline-none disabled:opacity-50 dark:border-white/15 dark:bg-[#19191F] dark:text-[#F4F4F5] dark:hover:bg-white/10"
+                    >
+                      <ImageIcon className="h-5 w-5" strokeWidth={1.85} />
+                      <span className="text-[13px] font-semibold">
+                        Elegir de galería
+                      </span>
+                    </button>
+                  </div>
+                  {isProcessingImage && (
+                    <p className="mt-2 text-center text-[12px] font-medium text-[#71717A] dark:text-[#A1A1AA]">
+                      Optimizando foto...
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {imageError && (
+                <p className="mt-1.5 text-[12.5px] font-medium text-[#DC2626]">
+                  {imageError}
+                </p>
               )}
             </div>
           </div>

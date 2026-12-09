@@ -549,13 +549,13 @@ export const InventarioView: React.FC<InventarioViewProps> = ({
                       className={`flex flex-col overflow-hidden rounded-2xl ${MAIN_CARD_BORDER_CLASS} bg-white text-left transition-colors hover:bg-[#FAF9FC] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-[#7C5CFC] dark:bg-[#19191F] dark:hover:bg-white/6`}
                     >
                       {/* Top Image Slot (uploaded image or centered category icon) */}
-                      <div className="flex aspect-[4/3] w-full items-center justify-center bg-gray-100 text-[#71717A] dark:bg-white/8 dark:text-[#A1A1AA]">
+                      <div className="flex h-28 w-full shrink-0 items-center justify-center overflow-hidden rounded-t-xl bg-gray-100 text-[#71717A] dark:bg-white/8 dark:text-[#A1A1AA]">
                         {product.imageUrl ? (
                           <img
                             src={product.imageUrl}
                             alt={product.name}
                             referrerPolicy="no-referrer"
-                            className="h-full w-full object-cover"
+                            className="h-full w-full object-cover object-center"
                           />
                         ) : (
                           <CategoryIcon
@@ -566,7 +566,7 @@ export const InventarioView: React.FC<InventarioViewProps> = ({
                                 product.name
                               )
                             }
-                            className="h-12 w-12"
+                            className="h-10 w-10"
                           />
                         )}
                       </div>
