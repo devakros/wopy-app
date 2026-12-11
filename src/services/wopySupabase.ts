@@ -581,9 +581,6 @@ export async function registerDebtInSupabase(
           : undefined) ??
         inventoryList.find(
           (inv) => normalizeSearchText(inv.name) === normalizeSearchText(item.name)
-        ) ??
-        inventoryList.find((inv) =>
-          normalizeSearchText(inv.name).includes(normalizeSearchText(item.name))
         );
 
       const catalogPrice =
@@ -1257,9 +1254,6 @@ export async function addMoreToDebtInSupabase(
           : undefined) ??
         inventoryList.find(
           (inv) => normalizeSearchText(inv.name) === normalizeSearchText(item.name)
-        ) ??
-        inventoryList.find((inv) =>
-          normalizeSearchText(inv.name).includes(normalizeSearchText(item.name))
         );
       const catalogPrice =
         matched?.price !== undefined && matched.price !== null
@@ -1488,10 +1482,23 @@ export async function updateDebtInSupabase(
     if (insItemsErr) throw insItemsErr;
   }
 
+  const hasExternalItems = resolvedPricing.items.some((it) => !it.productId);
+  const editedSummary = resolvedPricing.items
+    .map((it) => {
+      const base = it.quantity > 1 ? `${it.name} (x${it.quantity})` : it.name;
+      return it.isCustomPrice && it.unitPriceUsd > 0
+        ? `${base} ($${it.unitPriceUsd})`
+        : base;
+    })
+    .join(', ');
+
   await client.from('client_activity_log').insert({
     client_id: resolvedClientId,
     action_type: 'edicion',
-    description: `Deuda editada ($${nextAmount} USD)`,
+    description:
+      hasExternalItems && editedSummary
+        ? `Deuda editada: ${editedSummary} · $${nextAmount} USD`
+        : `Deuda editada ($${nextAmount} USD)`,
     amount: 0,
   });
 

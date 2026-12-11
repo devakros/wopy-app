@@ -1,5 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Camera, Image as ImageIcon, Minus, Plus, Trash2, X } from 'lucide-react';
+import {
+  Camera,
+  Image as ImageIcon,
+  Maximize2,
+  Minus,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type { ProductItem } from '../types/wopy';
 import {
   convertUsdToVes,
@@ -52,6 +60,7 @@ export const RegisterProductModal: React.FC<RegisterProductModalProps> = ({
   const [imageUrl, setImageUrl] = useState('');
   const [isChangingPhoto, setIsChangingPhoto] = useState(false);
   const [isProcessingImage, setIsProcessingImage] = useState(false);
+  const [isImageFullscreenOpen, setIsImageFullscreenOpen] = useState(false);
   const [imageError, setImageError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -85,6 +94,7 @@ export const RegisterProductModal: React.FC<RegisterProductModalProps> = ({
     }
     setIsChangingPhoto(false);
     setIsProcessingImage(false);
+    setIsImageFullscreenOpen(false);
     setImageError(null);
     setIsSaving(false);
   }, [isOpen, editingProduct]);
@@ -93,12 +103,16 @@ export const RegisterProductModal: React.FC<RegisterProductModalProps> = ({
     if (!isOpen) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        if (isImageFullscreenOpen) {
+          setIsImageFullscreenOpen(false);
+          return;
+        }
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, isImageFullscreenOpen, onClose]);
 
   const categoryCounts = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -555,13 +569,30 @@ export const RegisterProductModal: React.FC<RegisterProductModalProps> = ({
                   className="overflow-hidden rounded-2xl border border-[#E5E3EA] bg-gray-100 dark:border-white/15 dark:bg-white/8"
                 >
                   <div className="relative h-40 w-full overflow-hidden bg-gray-100 dark:bg-white/8">
-                    <img
-                      src={imageUrl}
-                      alt={name || 'Imagen del producto'}
-                      referrerPolicy="no-referrer"
-                      data-testid="product-image-preview"
-                      className="h-full w-full object-cover object-center"
-                    />
+                    <button
+                      type="button"
+                      disabled={isProcessingImage}
+                      onClick={() => setIsImageFullscreenOpen(true)}
+                      aria-label="Ampliar foto del producto"
+                      data-testid="product-image-zoom-button"
+                      className="group relative block h-full w-full cursor-zoom-in focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#7C5CFC]"
+                    >
+                      <img
+                        src={imageUrl}
+                        alt={name || 'Imagen del producto'}
+                        referrerPolicy="no-referrer"
+                        data-testid="product-image-preview"
+                        className="h-full w-full object-cover object-center transition-transform duration-200 group-hover:scale-[1.02]"
+                      />
+                      {!isProcessingImage && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute right-2.5 bottom-2.5 flex h-8 w-8 items-center justify-center rounded-lg bg-black/50 text-white backdrop-blur-xs transition-transform group-hover:scale-105"
+                        >
+                          <Maximize2 className="h-4 w-4" strokeWidth={2} />
+                        </span>
+                      )}
+                    </button>
                     {isProcessingImage && (
                       <div className="absolute inset-0 flex items-center justify-center bg-black/45 text-[13px] font-medium text-white backdrop-blur-[1px]">
                         Optimizando foto...
@@ -705,6 +736,45 @@ export const RegisterProductModal: React.FC<RegisterProductModalProps> = ({
           </div>
         </div>
       </form>
+
+      {isImageFullscreenOpen && imageUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={name ? `Foto completa de ${name}` : 'Foto completa del producto'}
+          data-testid="product-image-fullscreen-modal"
+          onClick={() => setIsImageFullscreenOpen(false)}
+          className="fixed inset-0 z-50 flex flex-col bg-black/92 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] backdrop-blur-sm"
+        >
+          <div className="flex h-14 shrink-0 items-center justify-between px-4 sm:px-6">
+            <span className="truncate pr-3 text-[14px] font-medium text-white/90">
+              {name.trim() || 'Foto del producto'}
+            </span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setIsImageFullscreenOpen(false);
+              }}
+              aria-label="Cerrar imagen"
+              data-testid="close-fullscreen-image-button"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/12 text-white transition-colors hover:bg-white/22 focus-visible:outline-2 focus-visible:outline-white"
+            >
+              <X className="h-5 w-5" strokeWidth={2.2} />
+            </button>
+          </div>
+
+          <div className="flex min-h-0 flex-1 items-center justify-center p-3 sm:p-6">
+            <img
+              src={imageUrl}
+              alt={name || 'Foto del producto en pantalla completa'}
+              referrerPolicy="no-referrer"
+              data-testid="product-fullscreen-image"
+              className="max-h-full max-w-full rounded-xl object-contain select-none"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -319,4 +319,80 @@ test('assembleWorkspaceSnapshot maps note_groups and note_items with pending ite
   );
 });
 
+test('assembleWorkspaceSnapshot preserves external (null product_id) item names even after partial payments', () => {
+  const now = new Date('2026-12-11T12:00:00.000Z');
+  const snapshot = assembleWorkspaceSnapshot(
+    {
+      categories: [],
+      inventoryRows: [],
+      clientRows: [
+        {
+          id: 'cli_ext',
+          name: 'Camila',
+          phone: '04129998877',
+          status: 'deudor',
+          confidence: 'alta',
+          gender: 'Femenino',
+          notes: '',
+          created_at: '2026-12-10T10:00:00.000Z',
+        },
+      ],
+      activityRows: [
+        {
+          id: 'act_ext_debt',
+          client_id: 'cli_ext',
+          action_type: 'deuda',
+          description: 'Compra fiada: Vestido Encargo ($45), Cartera Encargo ($30)',
+          amount: 75,
+          created_at: '2026-12-10T12:00:00.000Z',
+        },
+        {
+          id: 'act_ext_pay',
+          client_id: 'cli_ext',
+          action_type: 'pago',
+          description: 'Abono a deuda: Vestido Encargo ($45), Cartera Encargo ($30)',
+          amount: 25,
+          created_at: '2026-12-11T10:00:00.000Z',
+        },
+      ],
+      debtRows: [
+        {
+          id: 'debt_ext',
+          client_id: 'cli_ext',
+          total_amount: 50,
+          due_date: '2026-12-20',
+          status: 'pendiente',
+          created_at: '2026-12-10T12:00:02.000Z',
+          debt_items: [
+            {
+              id: 'di_ext_1',
+              debt_id: 'debt_ext',
+              product_id: null,
+              quantity: 1,
+              price_at_moment: 45,
+              inventory: null,
+            },
+            {
+              id: 'di_ext_2',
+              debt_id: 'debt_ext',
+              product_id: null,
+              quantity: 1,
+              price_at_moment: 30,
+              inventory: null,
+            },
+          ],
+        },
+      ],
+    },
+    now
+  );
 
+  assert.equal(snapshot.debts.length, 1);
+  assert.equal(snapshot.debts[0].amountUsd, 50);
+  assert.equal(snapshot.debts[0].paidAmountUsd, 25);
+  assert.equal(snapshot.debts[0].items?.length, 2);
+  assert.equal(snapshot.debts[0].items?.[0].name, 'Vestido Encargo');
+  assert.equal(snapshot.debts[0].items?.[0].productId, undefined);
+  assert.equal(snapshot.debts[0].items?.[1].name, 'Cartera Encargo');
+  assert.equal(snapshot.debts[0].items?.[1].productId, undefined);
+});

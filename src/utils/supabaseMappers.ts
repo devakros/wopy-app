@@ -530,21 +530,74 @@ export function assembleWorkspaceSnapshot(
 
     const debtTimeMs = row.created_at ? new Date(row.created_at).getTime() : 0;
 
-    // Try matching a custom item description in client_activity_log for debts with null product_id
-    const matchingCustomAct = clientActs.find((act) => {
-      if (act.action_type !== 'deuda') return false;
-      const actAmount = Number(act.amount) || 0;
-      if (Math.abs(actAmount - totalAmount) > 0.01) return false;
+    // Recover external (non-inventory) item descriptions even after partial payments or edits
+    const matchingEditAct = clientActs.find((act) => {
+      if (act.action_type !== 'edicion') return false;
+      const desc = String(act.description || '');
+      if (!/^Deuda editada:\s*/i.test(desc)) return false;
       const actMs = act.created_at ? new Date(act.created_at).getTime() : 0;
-      return !debtTimeMs || !actMs || Math.abs(actMs - debtTimeMs) < 30_000;
+      return !debtTimeMs || !actMs || actMs >= debtTimeMs - 1000;
     });
-    const fallbackItemLabel = matchingCustomAct?.description
-      ? matchingCustomAct.description.replace(/^Compra fiada:\s*/i, '').trim()
+
+    const matchingCustomAct =
+      matchingEditAct ??
+      clientActs.find((act) => {
+        if (act.action_type !== 'deuda') return false;
+        const actMs = act.created_at ? new Date(act.created_at).getTime() : 0;
+        if (debtTimeMs && actMs) {
+          return Math.abs(actMs - debtTimeMs) < 30_000;
+        }
+        const actAmount = Number(act.amount) || 0;
+        return Math.abs(actAmount - totalAmount) <= 0.01;
+      }) ??
+      clientActs.find(
+        (act) =>
+          act.action_type === 'deuda' &&
+          Math.abs((Number(act.amount) || 0) - totalAmount) <= 0.01
+      );
+
+    const rawFallbackLabel = matchingCustomAct?.description
+      ? String(matchingCustomAct.description)
+          .replace(/^Deuda editada:\s*/i, '')
+          .replace(/\s*·\s*\$[\d.,]+\s*USD$/i, '')
+          .replace(/^Compra fiada(?:\s+adicional)?:\s*/i, '')
+          .trim()
       : 'Compra fiada';
 
+    const fallbackItemLabel = rawFallbackLabel || 'Compra fiada';
     const rawDebtItems = Array.isArray(row.debt_items) ? row.debt_items : [];
+    const linkedInventoryNames = new Set(
+      rawDebtItems
+        .map((di) => normalizeSearchText(di.inventory?.name || ''))
+        .filter(Boolean)
+    );
+    const externalLabelParts = fallbackItemLabel
+      .split(',')
+      .map((part) =>
+        part
+          .trim()
+          .replace(/\s*\(\$[\d.,]+\)$/, '')
+          .replace(/\s*\(x\d+\)$/i, '')
+          .trim()
+      )
+      .filter(
+        (part) =>
+          part.length > 0 && !linkedInventoryNames.has(normalizeSearchText(part))
+      );
+
+    let externalItemCursor = 0;
     const mappedDebtItems: DebtLineItem[] = rawDebtItems.map((di) => {
-      const prodName = di.inventory?.name || fallbackItemLabel || 'Artículo fiado';
+      const hasInventoryName = Boolean(di.inventory?.name?.trim());
+      const resolvedExternalName =
+        !hasInventoryName && externalLabelParts.length > 0
+          ? externalLabelParts[externalItemCursor++] ??
+            externalLabelParts[externalLabelParts.length - 1]
+          : undefined;
+      const prodName =
+        di.inventory?.name?.trim() ||
+        resolvedExternalName ||
+        fallbackItemLabel ||
+        'Artículo fiado';
       const qty = Math.max(1, Math.round(Number(di.quantity) || 1));
       const unitPrice = Number(di.price_at_moment);
       const catIcon = fromSupabaseIconKey(di.inventory?.categories?.icon_key);

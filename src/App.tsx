@@ -779,18 +779,6 @@ export default function App() {
     [refreshWorkspace]
   );
 
-  const handleMarkPreorderReceived = useCallback(
-    async (productId: string, quantity: number) => {
-      try {
-        await restockProductInSupabase(supabase, productId, quantity);
-        await refreshWorkspace();
-      } catch (err) {
-        console.error('[Wopy mark preorder received error]', err);
-      }
-    },
-    [refreshWorkspace]
-  );
-
   const handleApplyBulkPrice = useCallback(
     async (updates: Array<{ productId: string; newPriceUsd: number }>) => {
       if (!isOnline) {
@@ -1015,7 +1003,6 @@ export default function App() {
           onUpdateProduct={handleUpdateProduct}
           onDeleteProduct={handleDeleteProduct}
           onRestockProduct={handleRestockProduct}
-          onMarkPreorderReceived={handleMarkPreorderReceived}
         />
       );
     }

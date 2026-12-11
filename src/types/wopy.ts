@@ -94,8 +94,7 @@ export type InventoryStockFilter =
   | 'all'
   | 'available'
   | 'low'
-  | 'out_of_stock'
-  | 'preorder';
+  | 'out_of_stock';
 
 export type InventorySortOption =
   | 'recent'

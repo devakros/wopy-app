@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, PackagePlus, X } from 'lucide-react';
+import { PackagePlus, X } from 'lucide-react';
 import type { ProductItem } from '../types/wopy';
 import {
   formatProductPrice,
@@ -7,14 +7,13 @@ import {
 } from '../utils/inventoryLogic';
 import { CategoryIcon } from './CategoryIcon';
 
-export type InventoryKpiModalKind = 'out_of_stock' | 'preorder' | null;
+export type InventoryKpiModalKind = 'out_of_stock' | null;
 
 interface InventoryKpiSheetProps {
   kind: InventoryKpiModalKind;
   products: ProductItem[];
   onClose: () => void;
   onRestock: (productId: string, quantity: number) => void;
-  onMarkReceived: (productId: string, quantity: number) => void;
 }
 
 export const InventoryKpiSheet: React.FC<InventoryKpiSheetProps> = ({
@@ -22,7 +21,6 @@ export const InventoryKpiSheet: React.FC<InventoryKpiSheetProps> = ({
   products,
   onClose,
   onRestock,
-  onMarkReceived,
 }) => {
   const [quantities, setQuantities] = useState<Record<string, string>>({});
 
@@ -47,9 +45,6 @@ export const InventoryKpiSheet: React.FC<InventoryKpiSheetProps> = ({
   }, [kind, onClose]);
 
   if (!kind) return null;
-
-  const isPreorder = kind === 'preorder';
-  const title = isPreorder ? 'Artículos en pre-orden' : 'Artículos agotados';
 
   return (
     <div
@@ -86,7 +81,7 @@ export const InventoryKpiSheet: React.FC<InventoryKpiSheetProps> = ({
             id="inventory-kpi-sheet-title"
             className="pointer-events-none absolute left-1/2 -translate-x-1/2 text-[16.5px] font-bold tracking-tight text-[#18181B] dark:text-[#F4F4F5]"
           >
-            {title}
+            Artículos agotados
           </h2>
 
           <span className="rounded-full bg-[#F3F2F6] px-2.5 py-0.5 text-[12px] font-semibold text-[#52525B] tabular-nums dark:bg-white/10 dark:text-[#A1A1AA]">
@@ -101,9 +96,7 @@ export const InventoryKpiSheet: React.FC<InventoryKpiSheetProps> = ({
               className="rounded-2xl border border-dashed border-[#DFDCE6] px-4 py-10 text-center dark:border-white/15"
             >
               <p className="text-sm font-medium text-[#71717A] dark:text-[#A1A1AA]">
-                {isPreorder
-                  ? 'No tienes artículos pendientes en pre-orden.'
-                  : '¡Todo al día! No tienes productos agotados.'}
+                ¡Todo al día! No tienes productos agotados.
               </p>
             </div>
           ) : (
@@ -167,25 +160,12 @@ export const InventoryKpiSheet: React.FC<InventoryKpiSheetProps> = ({
 
                       <button
                         type="button"
-                        onClick={() =>
-                          isPreorder
-                            ? onMarkReceived(product.id, parsedQty)
-                            : onRestock(product.id, parsedQty)
-                        }
+                        onClick={() => onRestock(product.id, parsedQty)}
                         data-testid={`kpi-action-${product.id}`}
                         className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#1C1C1C] px-3 text-[12.5px] font-semibold text-white transition-colors hover:bg-[#2B2B2B] active:scale-[0.98] dark:bg-[#F4F4F5] dark:text-[#18181B]"
                       >
-                        {isPreorder ? (
-                          <>
-                            <Check className="h-3.5 w-3.5" strokeWidth={2.2} />
-                            <span>Recibido</span>
-                          </>
-                        ) : (
-                          <>
-                            <PackagePlus className="h-3.5 w-3.5" strokeWidth={2} />
-                            <span>Reponer</span>
-                          </>
-                        )}
+                        <PackagePlus className="h-3.5 w-3.5" strokeWidth={2} />
+                        <span>Reponer</span>
                       </button>
                     </div>
                   </li>

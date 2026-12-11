@@ -496,7 +496,10 @@ export const RegisterDebtSheet: React.FC<RegisterDebtSheetProps> = ({
                     type="text"
                     autoComplete="off"
                     value={customerInput}
-                    onFocus={() => setShowCustomerDropdown(true)}
+                    onFocus={() => {
+                      setShowCustomerDropdown(true);
+                      setActiveArticleRowId(null);
+                    }}
                     onChange={(e) => {
                       setCustomerInput(e.target.value);
                       setShowCustomerDropdown(true);
@@ -557,7 +560,7 @@ export const RegisterDebtSheet: React.FC<RegisterDebtSheetProps> = ({
                       row.name.trim().length > 0
                         ? filterInventorySuggestions(inventoryCatalog, row.name).slice(
                             0,
-                            5
+                            20
                           )
                         : [];
 
@@ -565,9 +568,9 @@ export const RegisterDebtSheet: React.FC<RegisterDebtSheetProps> = ({
                       <div
                         key={row.id}
                         data-testid={`debt-article-row-${index}`}
-                        className="flex items-end gap-2"
+                        className="relative flex items-end gap-2"
                       >
-                        <div className="relative min-w-0 flex-1">
+                        <div className="min-w-0 flex-1">
                           {index === 0 && (
                             <label
                               htmlFor={`debt-article-name-${index}`}
@@ -608,82 +611,80 @@ export const RegisterDebtSheet: React.FC<RegisterDebtSheetProps> = ({
                               onChange={(e) =>
                                 handleUpdateArticleText(row.id, e.target.value)
                               }
-                              placeholder="Ej: Un pantalón"
+                              placeholder="Ej: Un pantalón o encargo"
                               aria-label={
                                 index === 0 ? undefined : `Artículo ${index + 1}`
                               }
                               className="w-full rounded-2xl border border-[#71717A]/70 bg-white px-3.5 py-3 text-[15px] text-[#18181B] placeholder:text-[#9A96A3] transition-all focus:border-[#1C1C1C]/80 focus:ring-4 focus:ring-[#EAE7F2] focus:outline-none dark:border-white/25 dark:bg-white/5 dark:text-[#F4F4F5] dark:focus:border-white/60 dark:focus:ring-white/12"
                             />
                           )}
-
-                          {rowMatches.length > 0 && (
-                            <ul
-                              role="listbox"
-                              aria-label="Productos del inventario"
-                              data-testid={`article-autocomplete-list-${index}`}
-                              className="absolute left-0 right-0 top-full z-30 mt-1.5 max-h-44 overflow-y-auto rounded-2xl border border-[#E5E3EA] bg-white p-1.5 shadow-lg dark:border-white/15 dark:bg-[#22222A]"
-                            >
-                              {rowMatches.map((prod) => (
-                                <li key={prod.id}>
-                                  <button
-                                    type="button"
-                                    onMouseDown={(e) => e.preventDefault()}
-                                    onClick={() =>
-                                      handleSelectInventoryItem(row.id, {
-                                        id: prod.id,
-                                        name: prod.name,
-                                        priceUsd: prod.priceUsd,
-                                      })
-                                    }
-                                    data-testid={`article-suggestion-${prod.id}`}
-                                    className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13.5px] transition-colors hover:bg-[#F3F2F6] dark:hover:bg-white/10"
-                                  >
-                                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                                      <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-gray-100 text-[#52525B] dark:bg-white/10 dark:text-[#A1A1AA]">
-                                        {prod.imageUrl ? (
-                                          <img
-                                            src={prod.imageUrl}
-                                            alt={prod.name}
-                                            referrerPolicy="no-referrer"
-                                            className="h-full w-full object-cover"
-                                          />
-                                        ) : (
-                                          <CategoryIcon
-                                            kind={
-                                              prod.iconKey ??
-                                              resolveCategoryIconKind(
-                                                prod.category,
-                                                prod.name
-                                              )
-                                            }
-                                            className="h-4 w-4"
-                                          />
-                                        )}
-                                      </div>
-                                      <div className="min-w-0 flex-1">
-                                        <span className="block truncate font-medium text-[#18181B] dark:text-[#F4F4F5]">
-                                          {prod.name}
-                                        </span>
-                                        {typeof prod.stock === 'number' && (
-                                          <span className="block text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
-                                            {prod.isPreorder
-                                              ? 'Pre-orden'
-                                              : prod.stock === 0
-                                                ? 'Agotado'
-                                                : `Disponible ${prod.stock}`}
-                                          </span>
-                                        )}
-                                      </div>
-                                    </div>
-                                    <span className="shrink-0 font-bold text-[#18181B] tabular-nums dark:text-[#F4F4F5]">
-                                      ${formatDebtAmount(prod.priceUsd)}
-                                    </span>
-                                  </button>
-                                </li>
-                              ))}
-                            </ul>
-                          )}
                         </div>
+
+                        {rowMatches.length > 0 && (
+                          <ul
+                            role="listbox"
+                            aria-label="Productos del inventario"
+                            data-testid={`article-autocomplete-list-${index}`}
+                            className="absolute left-0 right-0 top-full z-30 mt-1.5 max-h-72 overflow-y-auto rounded-2xl border border-[#E5E3EA] bg-white p-1.5 shadow-xl sm:max-h-80 dark:border-white/15 dark:bg-[#22222A]"
+                          >
+                            {rowMatches.map((prod) => (
+                              <li key={prod.id}>
+                                <button
+                                  type="button"
+                                  onMouseDown={(e) => e.preventDefault()}
+                                  onClick={() =>
+                                    handleSelectInventoryItem(row.id, {
+                                      id: prod.id,
+                                      name: prod.name,
+                                      priceUsd: prod.priceUsd,
+                                    })
+                                  }
+                                  data-testid={`article-suggestion-${prod.id}`}
+                                  className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left text-[14px] transition-colors hover:bg-[#F3F2F6] dark:hover:bg-white/10"
+                                >
+                                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                                    <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-gray-100 text-[#52525B] dark:bg-white/10 dark:text-[#A1A1AA]">
+                                      {prod.imageUrl ? (
+                                        <img
+                                          src={prod.imageUrl}
+                                          alt={prod.name}
+                                          referrerPolicy="no-referrer"
+                                          className="h-full w-full object-cover"
+                                        />
+                                      ) : (
+                                        <CategoryIcon
+                                          kind={
+                                            prod.iconKey ??
+                                            resolveCategoryIconKind(
+                                              prod.category,
+                                              prod.name
+                                            )
+                                          }
+                                          className="h-4 w-4"
+                                        />
+                                      )}
+                                    </div>
+                                    <div className="min-w-0 flex-1">
+                                      <span className="block break-words font-medium leading-snug text-[#18181B] dark:text-[#F4F4F5]">
+                                        {prod.name}
+                                      </span>
+                                      {typeof prod.stock === 'number' && (
+                                        <span className="mt-0.5 block text-[11.5px] text-[#71717A] dark:text-[#A1A1AA]">
+                                          {prod.stock === 0
+                                            ? 'Agotado'
+                                            : `Disponible ${prod.stock}`}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <span className="shrink-0 text-[14px] font-bold text-[#18181B] tabular-nums dark:text-[#F4F4F5]">
+                                    ${formatDebtAmount(prod.priceUsd)}
+                                  </span>
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
 
                         <div className="w-[82px] shrink-0">
                           {index === 0 && (
@@ -706,6 +707,7 @@ export const RegisterDebtSheet: React.FC<RegisterDebtSheetProps> = ({
                               step="any"
                               inputMode="decimal"
                               value={row.priceInput}
+                              onFocus={() => setActiveArticleRowId(null)}
                               onChange={(e) =>
                                 handleUpdateArticlePrice(row.id, e.target.value)
                               }
@@ -734,6 +736,7 @@ export const RegisterDebtSheet: React.FC<RegisterDebtSheetProps> = ({
                             step="1"
                             inputMode="numeric"
                             value={row.quantity}
+                            onFocus={() => setActiveArticleRowId(null)}
                             onChange={(e) =>
                               handleUpdateArticleQuantity(row.id, e.target.value)
                             }
@@ -791,6 +794,7 @@ export const RegisterDebtSheet: React.FC<RegisterDebtSheetProps> = ({
                       step="any"
                       inputMode="decimal"
                       value={amountInput}
+                      onFocus={() => setActiveArticleRowId(null)}
                       onChange={(e) => setAmountInput(e.target.value)}
                       placeholder="0"
                       className="h-full w-full min-w-0 appearance-none bg-transparent pl-3.5 pr-12 text-[15px] font-medium text-[#18181B] tabular-nums placeholder:text-[#9A96A3] focus:outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none dark:text-[#F4F4F5]"
@@ -828,7 +832,10 @@ export const RegisterDebtSheet: React.FC<RegisterDebtSheetProps> = ({
                       id="debt-due-date"
                       type="date"
                       value={dueDateInput}
-                      onFocus={() => setIsDateFocused(true)}
+                      onFocus={() => {
+                        setIsDateFocused(true);
+                        setActiveArticleRowId(null);
+                      }}
                       onBlur={() => setIsDateFocused(false)}
                       onChange={(e) => setDueDateInput(e.target.value)}
                       className={`h-full w-full min-w-0 appearance-none bg-transparent pl-3.5 pr-10 text-[13.5px] leading-normal tabular-nums focus:outline-none [&::-webkit-calendar-picker-indicator]:absolute [&::-webkit-calendar-picker-indicator]:right-0 [&::-webkit-calendar-picker-indicator]:top-0 [&::-webkit-calendar-picker-indicator]:h-full [&::-webkit-calendar-picker-indicator]:w-10 [&::-webkit-calendar-picker-indicator]:cursor-pointer [&::-webkit-calendar-picker-indicator]:opacity-0 [&::-webkit-clear-button]:hidden [&::-webkit-datetime-edit-fields-wrapper]:p-0 [&::-webkit-datetime-edit]:p-0 [&::-webkit-inner-spin-button]:hidden ${

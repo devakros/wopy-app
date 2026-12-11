@@ -49,10 +49,6 @@ interface InventarioViewProps {
     productId: string,
     quantity: number
   ) => Promise<void> | void;
-  onMarkPreorderReceived: (
-    productId: string,
-    quantity: number
-  ) => Promise<void> | void;
 }
 
 type ActiveFilterDropdown = 'stock' | 'category' | 'sort' | null;
@@ -65,7 +61,6 @@ const STOCK_FILTER_OPTIONS: Array<{
   { value: 'available', label: 'Disponibles' },
   { value: 'low', label: 'Stock bajo' },
   { value: 'out_of_stock', label: 'Agotados' },
-  { value: 'preorder', label: 'Pre-orden' },
 ];
 
 const SORT_OPTIONS: Array<{
@@ -86,8 +81,6 @@ function getStockBadgeStyle(tone: InventoryBadgeTone): string {
       return 'bg-amber-100 text-amber-900 dark:bg-[#4A3312] dark:text-[#FDE68A]';
     case 'red':
       return 'bg-red-100 text-red-900 dark:bg-[#5B2129] dark:text-[#FECACA]';
-    case 'preorder':
-      return 'bg-[#EFEFEF] text-[#3F3F46] dark:bg-white/15 dark:text-[#D4D4D8]';
   }
 }
 
@@ -100,7 +93,6 @@ export const InventarioView: React.FC<InventarioViewProps> = ({
   onUpdateProduct,
   onDeleteProduct,
   onRestockProduct,
-  onMarkPreorderReceived,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [stockFilter, setStockFilter] = useState<InventoryStockFilter>('all');
@@ -200,11 +192,7 @@ export const InventarioView: React.FC<InventarioViewProps> = ({
       : SORT_OPTIONS.find((opt) => opt.value === sortBy)?.label ?? 'Ordenar por';
 
   const kpiModalProducts =
-    kpiSheetKind === 'preorder'
-      ? kpis.preorderProducts
-      : kpiSheetKind === 'out_of_stock'
-        ? kpis.outOfStockProducts
-        : [];
+    kpiSheetKind === 'out_of_stock' ? kpis.outOfStockProducts : [];
 
   return (
     <div
@@ -228,12 +216,24 @@ export const InventarioView: React.FC<InventarioViewProps> = ({
             Inventario
           </h1>
 
-          <div className="h-11 w-11" aria-hidden="true" />
+          <button
+            type="button"
+            onClick={() => {
+              setEditingProduct(null);
+              setIsProductModalOpen(true);
+            }}
+            aria-label="Agregar producto"
+            data-testid="register-product-button"
+            className="inline-flex h-10 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border border-[#E5E3EA] bg-white px-3.5 text-[13px] font-semibold text-[#18181B] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:bg-[#FAF9FC] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-[#7C5CFC] dark:border-white/15 dark:bg-[#19191F] dark:text-[#F4F4F5] dark:hover:bg-white/10"
+          >
+            <Plus className="h-4 w-4 shrink-0" strokeWidth={2.2} />
+            <span>Agregar</span>
+          </button>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 overflow-y-auto px-4 pt-2 pb-28 sm:px-6">
+      <main className="flex-1 overflow-y-auto px-4 pt-2 pb-8 sm:px-6">
         <div className="mx-auto w-full max-w-2xl">
           {/* Quick Search Bar */}
           <div className="relative">
@@ -280,28 +280,22 @@ export const InventarioView: React.FC<InventarioViewProps> = ({
               </span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setKpiSheetKind('preorder')}
-              data-testid="kpi-preorder"
-              className={`flex flex-col justify-between rounded-2xl ${MAIN_CARD_BORDER_CLASS} bg-white px-4 py-3.5 text-left transition-colors hover:bg-[#FAF9FC] active:scale-[0.99] focus-visible:ring-4 focus-visible:ring-[#EAE7F2] focus-visible:outline-none dark:bg-[#19191F] dark:hover:bg-white/8`}
+            <div
+              data-testid="kpi-total-stock"
+              className={`flex flex-col justify-between rounded-2xl ${MAIN_CARD_BORDER_CLASS} bg-white px-4 py-3.5 text-left dark:bg-[#19191F]`}
             >
               <div className="flex w-full items-center justify-between gap-2">
                 <span className="text-[13px] font-medium text-[#71717A] dark:text-[#A1A1AA]">
-                  Pre ordenados
+                  Total en stock
                 </span>
-                <ArrowUpRight
-                  className="h-4 w-4 shrink-0 text-[#18181B] dark:text-[#F4F4F5]"
-                  strokeWidth={2}
-                />
               </div>
               <span
-                data-testid="kpi-preorder-value"
+                data-testid="kpi-total-stock-value"
                 className="mt-2 text-[28px] font-bold leading-none tracking-tight text-[#18181B] tabular-nums dark:text-[#F4F4F5]"
               >
-                {kpis.preorderCount}
+                {kpis.totalStockUnits}
               </span>
-            </button>
+            </div>
           </section>
 
           {/* Horizontal Scrollable Filter Pills + Popover Listbox */}
@@ -607,31 +601,12 @@ export const InventarioView: React.FC<InventarioViewProps> = ({
         </div>
       </main>
 
-      {/* Fixed Bottom CTA Button (#1C1C1C) */}
-      <div className="pointer-events-none sticky bottom-0 z-20 shrink-0 bg-gradient-to-t from-white via-white/95 to-transparent px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-6 dark:from-[#111115] dark:via-[#111115]/95">
-        <div className="mx-auto w-full max-w-2xl">
-          <button
-            type="button"
-            onClick={() => {
-              setEditingProduct(null);
-              setIsProductModalOpen(true);
-            }}
-            data-testid="register-product-button"
-            className="pointer-events-auto flex w-full items-center justify-center gap-2 rounded-2xl bg-[#1C1C1C] px-5 py-4 text-[15px] font-semibold text-white shadow-sm transition-colors hover:bg-[#2B2B2B] active:bg-[#111111] focus-visible:outline-2 focus-visible:outline-[#7C5CFC] dark:bg-[#F4F4F5] dark:text-[#18181B] dark:hover:bg-white"
-          >
-            <span>Registrar nuevo producto</span>
-            <Plus className="h-5 w-5 shrink-0" strokeWidth={2} />
-          </button>
-        </div>
-      </div>
-
-      {/* KPI Quick-View Bottom Sheet (Agotados / Pre ordenados) */}
+      {/* KPI Quick-View Bottom Sheet (Agotados) */}
       <InventoryKpiSheet
         kind={kpiSheetKind}
         products={kpiModalProducts}
         onClose={() => setKpiSheetKind(null)}
         onRestock={onRestockProduct}
-        onMarkReceived={onMarkPreorderReceived}
       />
 
       {/* Full-Screen Register / Edit Product Modal */}

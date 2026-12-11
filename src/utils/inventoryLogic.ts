@@ -6,7 +6,7 @@ import type {
 } from '../types/wopy';
 import { formatDebtAmount, normalizeSearchText } from './debtLogic';
 
-export type InventoryBadgeTone = 'green' | 'amber' | 'red' | 'preorder';
+export type InventoryBadgeTone = 'green' | 'amber' | 'red';
 
 export interface InventoryBadgeInfo {
   label: string;
@@ -16,9 +16,8 @@ export interface InventoryBadgeInfo {
 
 export interface InventoryKpis {
   outOfStockCount: number;
-  preorderCount: number;
+  totalStockUnits: number;
   outOfStockProducts: ProductItem[];
-  preorderProducts: ProductItem[];
 }
 
 export interface InventoryFilterCriteria {
@@ -90,8 +89,8 @@ export const DEFAULT_INVENTORY_PRODUCTS: ProductItem[] = [
     category: 'Ropa',
     price: 85,
     sizes: 'S, M, L',
-    stock: 0,
-    isPreorder: true,
+    stock: 3,
+    isPreorder: false,
     createdAt: '2026-12-04T12:00:00.000Z',
   },
   {
@@ -100,8 +99,8 @@ export const DEFAULT_INVENTORY_PRODUCTS: ProductItem[] = [
     category: 'Perfumes',
     price: 55,
     sizes: '100 ml',
-    stock: 0,
-    isPreorder: true,
+    stock: 5,
+    isPreorder: false,
     createdAt: '2026-12-04T11:59:00.000Z',
   },
   {
@@ -110,8 +109,8 @@ export const DEFAULT_INVENTORY_PRODUCTS: ProductItem[] = [
     category: 'Accesorios',
     price: 65,
     sizes: 'Única',
-    stock: 0,
-    isPreorder: true,
+    stock: 4,
+    isPreorder: false,
     createdAt: '2026-12-04T11:58:00.000Z',
   },
 ];
@@ -235,14 +234,6 @@ export function resolveCategoryIconKind(
 }
 
 export function getProductBadgeInfo(product: ProductItem): InventoryBadgeInfo {
-  if (product.isPreorder) {
-    return {
-      label: 'Pre-orden',
-      tone: 'preorder',
-      status: 'preorder',
-    };
-  }
-
   const qty = Math.max(0, Math.round(Number.isFinite(product.stock) ? product.stock : 0));
 
   if (qty === 0) {
@@ -274,21 +265,20 @@ export function formatProductPrice(price: number): string {
 
 export function calculateInventoryKpis(products: ProductItem[]): InventoryKpis {
   const outOfStockProducts: ProductItem[] = [];
-  const preorderProducts: ProductItem[] = [];
+  let totalStockUnits = 0;
 
   for (const product of products) {
-    if (product.isPreorder) {
-      preorderProducts.push(product);
-    } else if (Math.max(0, Math.round(product.stock || 0)) === 0) {
+    const qty = Math.max(0, Math.round(Number.isFinite(product.stock) ? product.stock : 0));
+    totalStockUnits += qty;
+    if (qty === 0) {
       outOfStockProducts.push(product);
     }
   }
 
   return {
     outOfStockCount: outOfStockProducts.length,
-    preorderCount: preorderProducts.length,
+    totalStockUnits,
     outOfStockProducts,
-    preorderProducts,
   };
 }
 
@@ -331,10 +321,8 @@ export function matchesInventoryStockFilter(
   stockFilter: InventoryStockFilter
 ): boolean {
   if (stockFilter === 'all') return true;
-  if (stockFilter === 'preorder') return Boolean(product.isPreorder);
-  if (product.isPreorder) return false;
 
-  const qty = Math.max(0, Math.round(product.stock || 0));
+  const qty = Math.max(0, Math.round(Number.isFinite(product.stock) ? product.stock : 0));
   if (stockFilter === 'available') return qty > 0;
   if (stockFilter === 'low') return qty >= 1 && qty <= 4;
   if (stockFilter === 'out_of_stock') return qty === 0;
@@ -377,8 +365,8 @@ export function filterAndSortInventory(
 
   return [...filtered].sort((a, b) => {
     if (criteria.sortBy === 'lowest_stock') {
-      const stockA = a.isPreorder ? Number.MAX_SAFE_INTEGER : Math.max(0, a.stock);
-      const stockB = b.isPreorder ? Number.MAX_SAFE_INTEGER : Math.max(0, b.stock);
+      const stockA = Math.max(0, a.stock);
+      const stockB = Math.max(0, b.stock);
       if (stockA !== stockB) return stockA - stockB;
       return a.name.localeCompare(b.name, 'es');
     }
@@ -405,7 +393,6 @@ export function getInventoryFilterCounts(
     'available',
     'low',
     'out_of_stock',
-    'preorder',
   ];
 
   const stock = {} as Record<InventoryStockFilter, number>;
@@ -495,20 +482,7 @@ export function adjustProductStockRecord(
     return {
       ...product,
       stock: nextStock,
-      isPreorder: nextStock > 0 ? false : product.isPreorder,
+      isPreorder: false,
     };
   });
-}
-
-export function markPreorderReceivedRecord(
-  products: ProductItem[],
-  productId: string,
-  receivedUnits = 5
-): ProductItem[] {
-  const qty = Math.max(1, Math.round(receivedUnits || 1));
-  return products.map((product) =>
-    product.id === productId
-      ? { ...product, isPreorder: false, stock: qty }
-      : product
-  );
 }

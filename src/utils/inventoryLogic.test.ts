@@ -10,23 +10,21 @@ import {
   formatProductPrice,
   getInventoryFilterCounts,
   getProductBadgeInfo,
-  markPreorderReceivedRecord,
   resolveCategoryIconKind,
   restockProductRecord,
 } from './inventoryLogic';
 
-test('DEFAULT_INVENTORY_PRODUCTS matches 4 showcase items and 3 preorder items with accurate KPIs', () => {
+test('DEFAULT_INVENTORY_PRODUCTS computes outOfStockCount and totalStockUnits accurately', () => {
   assert.equal(DEFAULT_INVENTORY_PRODUCTS.length, 7);
 
   const kpis = calculateInventoryKpis(DEFAULT_INVENTORY_PRODUCTS);
   assert.equal(kpis.outOfStockCount, 1);
   assert.equal(kpis.outOfStockProducts[0].name, 'Zapatos Air Jordan');
-  assert.equal(kpis.preorderCount, 3);
-  assert.equal(kpis.preorderProducts.length, 3);
+  assert.equal(kpis.totalStockUnits, 23);
 });
 
-test('getProductBadgeInfo applies semaphore rules (5+ green, 1-4 amber, 0 red, preorder)', () => {
-  const [adidas, nike, puma, jordan, preorder] = DEFAULT_INVENTORY_PRODUCTS;
+test('getProductBadgeInfo applies semaphore rules (5+ green, 1-4 amber, 0 red)', () => {
+  const [adidas, nike, puma, jordan] = DEFAULT_INVENTORY_PRODUCTS;
 
   assert.deepEqual(getProductBadgeInfo(adidas), {
     label: 'Disponible 2',
@@ -47,11 +45,6 @@ test('getProductBadgeInfo applies semaphore rules (5+ green, 1-4 amber, 0 red, p
     label: 'Agotado',
     tone: 'red',
     status: 'out_of_stock',
-  });
-  assert.deepEqual(getProductBadgeInfo(preorder), {
-    label: 'Pre-orden',
-    tone: 'preorder',
-    status: 'preorder',
   });
 });
 
@@ -98,10 +91,9 @@ test('filterAndSortInventory and getInventoryFilterCounts handle stock, category
 
   assert.deepEqual(counts.stock, {
     all: 7,
-    available: 3,
-    low: 2,
+    available: 6,
+    low: 4,
     out_of_stock: 1,
-    preorder: 3,
   });
   assert.equal(counts.category.Todas, 7);
   assert.equal(counts.category.Calzado, 4);
@@ -129,7 +121,7 @@ test('filterAndSortInventory and getInventoryFilterCounts handle stock, category
   assert.equal(searchNike[0].price, 130);
 });
 
-test('createProductRecord, restockProductRecord, adjustProductStockRecord, and markPreorderReceivedRecord update KPIs cleanly', () => {
+test('createProductRecord, restockProductRecord, and adjustProductStockRecord update totalStockUnits cleanly', () => {
   const created = createProductRecord(DEFAULT_INVENTORY_PRODUCTS, {
     name: 'Camisa Lino Blanca',
     category: 'Ropa',
@@ -139,17 +131,13 @@ test('createProductRecord, restockProductRecord, adjustProductStockRecord, and m
   assert.equal(created.length, 8);
   assert.equal(created[0].name, 'Camisa Lino Blanca');
   assert.equal(created[0].stock, 6);
+  assert.equal(calculateInventoryKpis(created).totalStockUnits, 29);
 
   const restocked = restockProductRecord(created, 'prod_jordan', 5);
   assert.equal(calculateInventoryKpis(restocked).outOfStockCount, 0);
+  assert.equal(calculateInventoryKpis(restocked).totalStockUnits, 34);
 
   const decremented = adjustProductStockRecord(restocked, 'prod_puma', -1);
   assert.equal(calculateInventoryKpis(decremented).outOfStockCount, 1);
-
-  const received = markPreorderReceivedRecord(decremented, 'prod_chaqueta_denim', 4);
-  const kpis = calculateInventoryKpis(received);
-  assert.equal(kpis.preorderCount, 2);
-  const chaqueta = received.find((p) => p.id === 'prod_chaqueta_denim');
-  assert.equal(chaqueta?.isPreorder, false);
-  assert.equal(chaqueta?.stock, 4);
+  assert.equal(calculateInventoryKpis(decremented).totalStockUnits, 33);
 });

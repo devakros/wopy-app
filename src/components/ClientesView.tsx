@@ -234,12 +234,21 @@ export const ClientesView: React.FC<ClientesViewProps> = ({
             Clientes
           </h1>
 
-          <div className="h-11 w-11" aria-hidden="true" />
+          <button
+            type="button"
+            onClick={handleOpenCreateModal}
+            aria-label="Agregar cliente"
+            data-testid="register-customer-button"
+            className="inline-flex h-10 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border border-[#E5E3EA] bg-white px-3.5 text-[13px] font-semibold text-[#18181B] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:bg-[#FAF9FC] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-[#7C5CFC] dark:border-white/15 dark:bg-[#19191F] dark:text-[#F4F4F5] dark:hover:bg-white/10"
+          >
+            <Plus className="h-4 w-4 shrink-0" strokeWidth={2.2} />
+            <span>Agregar</span>
+          </button>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 overflow-y-auto px-4 pt-2 pb-28 sm:px-6">
+      <main className="flex-1 overflow-y-auto px-4 pt-2 pb-8 sm:px-6">
         <div className="mx-auto w-full max-w-2xl">
           {/* Quick Search Bar */}
           <div className="relative">
@@ -520,21 +529,6 @@ export const ClientesView: React.FC<ClientesViewProps> = ({
           </section>
         </div>
       </main>
-
-      {/* Fixed Bottom CTA */}
-      <div className="pointer-events-none sticky bottom-0 z-20 shrink-0 bg-gradient-to-t from-white via-white/95 to-transparent px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-6 dark:from-[#111115] dark:via-[#111115]/95">
-        <div className="mx-auto w-full max-w-2xl">
-          <button
-            type="button"
-            onClick={handleOpenCreateModal}
-            data-testid="register-customer-button"
-            className="pointer-events-auto flex w-full items-center justify-center gap-2 rounded-2xl bg-[#1C1C1C] px-5 py-4 text-[15px] font-semibold text-white shadow-sm transition-colors hover:bg-[#2B2B2B] active:bg-[#111111] focus-visible:outline-2 focus-visible:outline-[#7C5CFC] dark:bg-[#F4F4F5] dark:text-[#18181B] dark:hover:bg-white"
-          >
-            <span>Registrar nuevo cliente</span>
-            <Plus className="h-5 w-5 shrink-0" strokeWidth={2} />
-          </button>
-        </div>
-      </div>
 
       {/* Create New Customer Full-Screen Modal */}
       {isCreateOpen && (

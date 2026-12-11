@@ -132,7 +132,7 @@ export const WOPY_TOOL_DECLARATIONS: FunctionDeclaration[] = [
         query: { type: Type.STRING, description: 'Producto o categoría.' },
         stockFilter: {
           type: Type.STRING,
-          description: 'all, available, low, out_of_stock, preorder.',
+          description: 'all, available, low, out_of_stock.',
         },
       },
     },
@@ -747,7 +747,6 @@ export async function executeWopyToolCall(
       'available',
       'low',
       'out_of_stock',
-      'preorder',
     ]);
     const rawFilter =
       typeof args.stockFilter === 'string' &&
